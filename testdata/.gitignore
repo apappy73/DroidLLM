@@ -1,0 +1,8 @@
+# Model weights are large binaries — keep them out of git by default.
+fixtures/**/*.gguf
+
+# Exception: the tiny synthetic malformed fixtures ARE committed (they are hand-made, ~bytes).
+!fixtures/malformed/*.gguf
+
+# Metadata dumps start empty; they are filled by the spike's dump tool.
+# (No ignore rule — we want the dumps committed once produced.)

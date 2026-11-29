@@ -1,0 +1,1554 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LocalMind — Interactive Prototype</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif;
+  background:radial-gradient(1100px 760px at 18% -5%, #151B2A 0%, #0A0D13 52%, #05070A 100%);
+  color:#E8ECF1;display:flex;align-items:center;justify-content:center;
+  gap:44px;padding:36px 28px;min-height:100vh;
+}
+/* ---------- desktop screen map ---------- */
+.nav-panel{width:250px;flex:0 0 auto}
+.nav-title{font-size:15px;font-weight:700;letter-spacing:-.01em}
+.nav-title span{color:#7C9CFF}
+.nav-sub{font-size:11.5px;color:#6B7484;margin:4px 0 16px}
+.nav-list{display:flex;flex-direction:column;gap:2px}
+.nav-item{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:none;border:none;
+  color:#9AA4B2;font-size:12.5px;font-weight:500;cursor:pointer;text-align:left;transition:.14s;font-family:inherit}
+.nav-item:hover{background:#151A22;color:#D6DCE6}
+.nav-item.on{background:rgba(124,156,255,.13);color:#B9CBFF}
+.nav-item.on svg{color:#7C9CFF}
+.nav-note{margin-top:18px;font-size:11px;color:#4E5766;line-height:1.6;border-top:1px solid #1B212B;padding-top:14px}
+/* ---------- phone ---------- */
+.phone{
+  position:relative;width:390px;height:844px;flex:0 0 auto;background:#0A0C10;
+  border-radius:54px;border:9px solid #14171D;overflow:hidden;display:flex;flex-direction:column;
+  box-shadow:0 0 0 1px #000, 0 50px 100px -30px rgba(0,0,0,.95), 0 0 90px -34px rgba(124,156,255,.4);
+  transform-origin:center center;
+}
+.island{position:absolute;top:11px;left:50%;transform:translateX(-50%);width:118px;height:32px;background:#000;border-radius:20px;z-index:60}
+.statusbar{height:50px;flex:0 0 auto;display:flex;align-items:flex-end;justify-content:space-between;
+  padding:0 28px 5px;font-size:12.5px;font-weight:650;letter-spacing:.2px;color:#E8ECF1;position:relative;z-index:50}
+.sb-r{display:flex;align-items:center;gap:5px}
+.sb-bars{display:flex;align-items:flex-end;gap:2px;height:10px}
+.sb-bars i{width:3px;background:#E8ECF1;border-radius:1px;display:block}
+.sb-bars i:nth-child(1){height:4px}.sb-bars i:nth-child(2){height:6px}
+.sb-bars i:nth-child(3){height:8px}.sb-bars i:nth-child(4){height:10px}
+.sb-batt{width:22px;height:11px;border:1.4px solid #E8ECF1;border-radius:3px;position:relative}
+.sb-batt:after{content:"";position:absolute;inset:1.5px;right:5px;background:#6EE7B7;border-radius:1px}
+.viewport{flex:1;min-height:0;position:relative;display:flex;flex-direction:column;overflow:hidden}
+.homebar{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:134px;height:5px;
+  border-radius:3px;background:rgba(255,255,255,.22);z-index:55;pointer-events:none}
+@media (max-height:960px){.phone{transform:scale(.86)}.nav-panel{transform:scale(.94)}}
+@media (max-height:860px){.phone{transform:scale(.76)}}
+@media (max-width:820px){.nav-panel{display:none}.phone{transform:scale(.92)}}
+/* ---------- generic screen ---------- */
+.screen{flex:1;min-height:0;display:flex;flex-direction:column;background:#0A0C10;animation:fade .22s ease}
+@keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 16px 34px;scrollbar-width:none}
+.scroll::-webkit-scrollbar{width:0;height:0}
+.hdr{display:flex;align-items:center;gap:6px;padding:4px 10px 12px;flex:0 0 auto}
+.hdr-t{flex:1;min-width:0;text-align:center}
+.hdr-title{font-size:15px;font-weight:650;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hdr-sub{font-size:11px;color:#6B7484;margin-top:1px}
+.hdr-r{min-width:36px;display:flex;justify-content:flex-end;gap:4px}
+.iconbtn{width:36px;height:36px;border-radius:12px;border:none;background:transparent;color:#C7CED9;
+  display:grid;place-items:center;cursor:pointer;transition:.15s;flex:0 0 auto}
+.iconbtn:hover{background:#181D25;color:#fff}
+.iconbtn:active{transform:scale(.94)}
+/* ---------- drawer ---------- */
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.62);z-index:70;display:flex;animation:fade .16s}
+.drawer{width:306px;height:100%;background:#0D1015;border-right:1px solid #1C222C;
+  display:flex;flex-direction:column;animation:slidein .22s cubic-bezier(.2,.9,.3,1)}
+@keyframes slidein{from{transform:translateX(-100%)}to{transform:none}}
+.drawer-top{display:flex;align-items:center;justify-content:space-between;padding:56px 16px 14px}
+.brand{display:flex;align-items:center;gap:10px}
+.logo{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;font-size:12px;font-weight:800;
+  background:linear-gradient(145deg,#7C9CFF,#4C6BE0);color:#06101F;letter-spacing:-.04em}
+.brand-name{font-size:14px;font-weight:700;letter-spacing:-.01em}
+.brand-sub{font-size:10.5px;color:#6B7484}
+.pill-ok{display:flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:#6EE7B7;
+  background:rgba(110,231,183,.1);padding:5px 9px;border-radius:20px}
+.dot-mint{width:6px;height:6px;border-radius:50%;background:#6EE7B7;box-shadow:0 0 8px #6EE7B7}
+.newchat{margin:0 12px 14px;display:flex;align-items:center;justify-content:center;gap:8px;
+  padding:12px;border-radius:13px;border:1px solid #2B3442;background:#161B23;color:#E8ECF1;
+  font-size:13.5px;font-weight:600;cursor:pointer;font-family:inherit;transition:.15s}
+.newchat:hover{background:#1B222C;border-color:#3A4557}
+.dscroll{flex:1;min-height:0;overflow-y:auto;padding:0 12px 16px;scrollbar-width:none}
+.dscroll::-webkit-scrollbar{width:0}
+.dsec{margin-bottom:16px}
+.dsec-label{font-size:10px;font-weight:750;letter-spacing:.11em;text-transform:uppercase;color:#5B6473;padding:0 8px 7px}
+.ditem{display:flex;align-items:center;gap:11px;padding:9px 8px;border-radius:10px;cursor:pointer;
+  color:#AEB7C4;font-size:12.5px;font-weight:500;transition:.13s;border:none;background:none;width:100%;
+  font-family:inherit;text-align:left}
+.ditem:hover{background:#161B23;color:#E8ECF1}
+.ditem .dv{margin-left:auto;font-size:10.5px;color:#5B6473;font-weight:600}
+.ditem svg{flex:0 0 auto;color:#8B94A3}
+.dbadge{margin-left:auto;font-size:10px;font-weight:700;background:rgba(124,156,255,.16);color:#9DB6FF;
+  padding:2px 7px;border-radius:20px}
+.ditem .chev{margin-left:auto;color:#454E5C}
+.drawer-foot{padding:14px 20px 26px;font-size:10.5px;color:#5B6473;display:flex;align-items:center;gap:7px;
+  border-top:1px solid #171C24}
+/* ---------- chat ---------- */
+.chat-hdr{display:flex;align-items:center;gap:8px;padding:2px 12px 8px;flex:0 0 auto}
+.model-pill{display:flex;align-items:center;gap:7px;padding:7px 11px;border-radius:11px;background:#14181E;
+  border:1px solid #232A34;color:#E8ECF1;font-size:12px;font-weight:600;cursor:pointer;font-family:inherit;
+  max-width:196px;transition:.15s}
+.model-pill:hover{border-color:#3A4557;background:#181D25}
+.model-pill span.mp-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot-live{width:6px;height:6px;border-radius:50%;background:#6EE7B7;box-shadow:0 0 8px #6EE7B7;flex:0 0 auto;
+  animation:pulse 2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.ring-btn{margin-left:auto;display:flex;align-items:center;gap:6px;background:none;border:none;cursor:pointer;
+  color:#8B94A3;font-size:11px;font-weight:700;font-family:inherit;padding:0 2px}
+.ring-pct{color:#9AA4B2}
+.chat-stats{display:flex;align-items:center;gap:8px;padding:0 16px 10px;font-size:10.5px;color:#6B7484;font-weight:600}
+.chat-stats .st{display:flex;align-items:center;gap:4px}
+.chat-stats .sep{color:#333B47}
+.msgs{flex:1;min-height:0;overflow-y:auto;padding:4px 16px 8px;scrollbar-width:none;display:flex;flex-direction:column;gap:14px}
+.msgs::-webkit-scrollbar{width:0}
+.msg{display:flex;gap:9px;animation:pop .2s ease}
+@keyframes pop{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+.msg.user{justify-content:flex-end}
+.avatar{width:26px;height:26px;border-radius:9px;flex:0 0 auto;display:grid;place-items:center;font-size:9px;
+  font-weight:800;background:linear-gradient(145deg,#7C9CFF,#4C6BE0);color:#06101F;margin-top:2px}
+.bubble{max-width:82%;font-size:13.5px;line-height:1.55;border-radius:16px;padding:11px 14px}
+.user-b{background:#22304F;color:#E9EEFB;border-bottom-right-radius:5px}
+.bot-b{background:#14181E;border:1px solid #1E242E;border-bottom-left-radius:5px;color:#DCE2EB;max-width:calc(100% - 35px)}
+.img-chip{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:#9DB6FF;
+  background:rgba(124,156,255,.13);border:1px solid rgba(124,156,255,.22);padding:6px 9px;border-radius:9px;margin-bottom:8px}
+.rt .li{display:flex;gap:8px;padding-left:1px;margin:3px 0}
+.rt .bullet{width:4px;height:4px;border-radius:50%;background:#7C9CFF;flex:0 0 auto;margin-top:8px}
+.rt .gap{height:7px}
+.caret{display:inline-block;width:7px;height:14px;background:#7C9CFF;border-radius:2px;margin-left:2px;
+  vertical-align:-2px;animation:blink .9s steps(2) infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:0}}
+.actions{display:flex;gap:4px;margin-top:9px;padding-top:8px;border-top:1px solid #1E242E}
+.act{display:flex;align-items:center;gap:5px;background:none;border:none;color:#6B7484;font-size:10.5px;
+  font-weight:650;cursor:pointer;padding:4px 7px;border-radius:7px;font-family:inherit;transition:.13s}
+.act:hover{background:#1B222C;color:#C7CED9}
+.composer-wrap{flex:0 0 auto;padding:8px 12px 22px;background:linear-gradient(rgba(10,12,16,0),#0A0C10 26%)}
+.tray{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:8px}
+.tray-chip{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:#B9C4D4;
+  background:#161B23;border:1px solid #232A34;padding:5px 8px;border-radius:9px}
+.tray-chip button{background:none;border:none;color:#5B6473;cursor:pointer;display:grid;place-items:center;padding:0}
+.tray-chip button:hover{color:#FF7A85}
+.composer{display:flex;align-items:center;gap:4px;background:#14181E;border:1px solid #232A34;
+  border-radius:17px;padding:5px 6px 5px 5px;transition:border-color .15s}
+.composer:focus-within{border-color:#3A4A6E}
+.composer input{flex:1;min-width:0;background:none;border:none;outline:none;color:#E8ECF1;
+  font-size:13.5px;font-family:inherit;padding:8px 2px}
+.composer input::placeholder{color:#5B6473}
+.send{width:34px;height:34px;border-radius:12px;border:none;display:grid;place-items:center;cursor:pointer;
+  background:linear-gradient(145deg,#7C9CFF,#4C6BE0);color:#06101F;transition:.15s;flex:0 0 auto}
+.send:disabled{background:#1E242E;color:#454E5C;cursor:not-allowed}
+.send:not(:disabled):active{transform:scale(.93)}
+.composer-hints{display:flex;align-items:center;gap:5px;padding:8px 6px 0;font-size:10.5px;color:#4E5766}
+.composer-hints button{display:flex;align-items:center;gap:4px;background:none;border:none;color:#6B7484;
+  font-size:10.5px;font-weight:600;cursor:pointer;font-family:inherit;padding:3px 5px;border-radius:6px}
+.composer-hints button:hover{background:#161B23;color:#AEB7C4}
+/* ---------- bottom sheet ---------- */
+.sheet-scrim{position:absolute;inset:0;background:rgba(0,0,0,.62);z-index:80;display:flex;align-items:flex-end;animation:fade .16s}
+.sheet{width:100%;background:#0F131A;border-radius:26px 26px 0 0;border-top:1px solid #222A36;
+  padding:10px 16px 30px;animation:up .24s cubic-bezier(.2,.9,.3,1)}
+@keyframes up{from{transform:translateY(100%)}to{transform:none}}
+.sheet-grip{width:36px;height:4px;border-radius:2px;background:#2C3440;margin:0 auto 14px}
+.sheet-title{font-size:13.5px;font-weight:650;margin-bottom:14px;text-align:center}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.tile{display:flex;flex-direction:column;align-items:center;gap:8px;padding:15px 6px;border-radius:15px;
+  background:#161B23;border:1px solid #1F262F;cursor:pointer;transition:.15s;font-family:inherit}
+.tile:hover{background:#1B222C;border-color:#333D4C;transform:translateY(-1px)}
+.tile-ic{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:rgba(124,156,255,.12);color:#9DB6FF}
+.tile-lbl{font-size:11px;font-weight:600;color:#C7CED9}
+.tile.off{opacity:.4;pointer-events:none}
+.sheet-note{margin-top:14px;font-size:10.5px;color:#6B7484;text-align:center;line-height:1.7;
+  border-top:1px solid #1A2029;padding-top:12px}
+.sheet-note b{color:#9DB6FF;font-weight:650}
+/* ---------- shared UI ---------- */
+.sec{margin-top:18px}
+.sec-label{font-size:10px;font-weight:750;letter-spacing:.11em;text-transform:uppercase;color:#5B6473;padding:0 5px 8px}
+.card{background:#14181E;border-radius:16px;border:1px solid #1C222C;overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:13px 14px;cursor:pointer;transition:.14s;
+  border-bottom:1px solid #1A2029;background:none;width:100%;border-left:none;border-right:none;border-top:none;
+  font-family:inherit;text-align:left;color:inherit}
+.row:last-child{border-bottom:none}
+.row:hover{background:#181D25}
+.row-ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:#1B212B;color:#8B94A3;flex:0 0 auto}
+.row-t{flex:1;min-width:0}
+.row-title{font-size:12.5px;font-weight:600;color:#DCE2EB}
+.row-sub{font-size:10.5px;color:#6B7484;margin-top:2px;line-height:1.45}
+.row-v{font-size:11.5px;color:#8B94A3;font-weight:600;white-space:nowrap}
+.row-v.acc{color:#9DB6FF}
+.chev{color:#454E5C;flex:0 0 auto}
+.toggle{width:44px;height:26px;border-radius:13px;border:none;background:#2A3140;position:relative;
+  cursor:pointer;flex:0 0 auto;transition:background .18s}
+.toggle.on{background:#4C6BE0}
+.toggle span{position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;
+  transition:transform .18s;display:block}
+.toggle.on span{transform:translateX(18px)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;padding:0 2px}
+.chip{padding:6px 12px;border-radius:20px;border:1px solid #232A34;background:#14181E;color:#8B94A3;
+  font-size:11.5px;font-weight:600;cursor:pointer;font-family:inherit;transition:.14s}
+.chip:hover{border-color:#3A4557;color:#C7CED9}
+.chip.on{background:rgba(124,156,255,.15);border-color:rgba(124,156,255,.4);color:#B9CBFF}
+.search{display:flex;align-items:center;gap:9px;background:#14181E;border:1px solid #232A34;
+  border-radius:13px;padding:10px 13px;margin-bottom:12px}
+.search input{flex:1;background:none;border:none;outline:none;color:#E8ECF1;font-size:12.5px;font-family:inherit}
+.search input::placeholder{color:#5B6473}
+.search svg{color:#5B6473}
+.range-row{padding:12px 14px;border-bottom:1px solid #1A2029}
+.range-row:last-child{border-bottom:none}
+.range-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:2px}
+.range-top span:first-child{font-size:12.5px;font-weight:600;color:#DCE2EB}
+.range-v{font-size:11.5px;font-weight:700;color:#9DB6FF;font-variant-numeric:tabular-nums}
+.range-hint{font-size:10.5px;color:#5B6473;margin-top:2px}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:22px;background:transparent;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:#2A3140}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;
+  background:#fff;margin-top:-7px;box-shadow:0 1px 5px rgba(0,0,0,.55)}
+input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:#2A3140}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border:none;border-radius:50%;background:#fff}
+.badge{font-size:9.5px;font-weight:750;padding:2.5px 7px;border-radius:20px;letter-spacing:.03em;white-space:nowrap}
+.badge.mint{background:rgba(110,231,183,.13);color:#6EE7B7}
+.badge.blue{background:rgba(124,156,255,.15);color:#9DB6FF}
+.badge.warn{background:rgba(255,184,107,.14);color:#FFB86B}
+.badge.dim{background:#1E242E;color:#7E8797}
+.modelrow{display:flex;gap:12px;padding:13px 14px;border-bottom:1px solid #1A2029;align-items:flex-start}
+.modelrow:last-child{border-bottom:none}
+.mdot{width:7px;height:7px;border-radius:50%;margin-top:6px;flex:0 0 auto}
+.mdot.on{background:#6EE7B7;box-shadow:0 0 8px #6EE7B7}
+.mdot.off{background:#39414F}
+.mname{font-size:12.5px;font-weight:650;color:#DCE2EB;line-height:1.35}
+.mmeta{font-size:10.5px;color:#6B7484;margin-top:3px;line-height:1.5}
+.mtags{display:flex;gap:5px;margin-top:7px;flex-wrap:wrap}
+.mini{padding:5px 10px;border-radius:8px;border:1px solid #2B3442;background:#1A2029;color:#C7CED9;
+  font-size:10.5px;font-weight:650;cursor:pointer;font-family:inherit;transition:.14s;white-space:nowrap}
+.mini:hover{background:#212936;border-color:#3A4557}
+.mini.pri{background:rgba(124,156,255,.16);border-color:rgba(124,156,255,.35);color:#B9CBFF}
+.mini.pri:hover{background:rgba(124,156,255,.24)}
+.progress{height:4px;border-radius:2px;background:#232A34;overflow:hidden;margin-top:8px}
+.progress i{display:block;height:100%;background:linear-gradient(90deg,#4C6BE0,#7C9CFF);border-radius:2px;transition:width .17s linear}
+.bar{height:11px;border-radius:6px;overflow:hidden;display:flex;background:#1B212B;margin:10px 0}
+.bar i{display:block;height:100%}
+.legend{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.lg{display:flex;align-items:center;gap:8px;font-size:11.5px;color:#AEB7C4}
+.lg i{width:8px;height:8px;border-radius:3px;flex:0 0 auto}
+.lg b{margin-left:auto;font-weight:650;color:#DCE2EB;font-variant-numeric:tabular-nums}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:9px 14px;font-size:12px;
+  border-bottom:1px solid #1A2029}
+.kv:last-child{border-bottom:none}
+.kv span:first-child{color:#8B94A3}
+.kv span:last-child{color:#DCE2EB;font-weight:600;font-variant-numeric:tabular-nums}
+.code{background:#0B0E13;border:1px solid #1C222C;border-radius:11px;padding:11px 13px;font-family:ui-monospace,Menlo,monospace;
+  font-size:10.5px;color:#9DB6FF;line-height:1.7;white-space:pre-wrap;word-break:break-all}
+.warnbox{display:flex;gap:9px;padding:11px 13px;border-radius:12px;background:rgba(255,184,107,.08);
+  border:1px solid rgba(255,184,107,.22);font-size:11px;color:#FFC98A;line-height:1.6;margin-top:12px}
+.offlinecard{padding:16px;border-radius:16px;background:linear-gradient(150deg,rgba(110,231,183,.1),rgba(110,231,183,.03));
+  border:1px solid rgba(110,231,183,.24);text-align:center}
+.offlinecard .big{font-size:22px;font-weight:800;color:#6EE7B7;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.offlinecard .lbl{font-size:10.5px;color:#7E8797;margin-top:4px;letter-spacing:.05em;text-transform:uppercase;font-weight:700}
+.toast{position:absolute;bottom:96px;left:50%;transform:translateX(-50%);background:#1E2530;border:1px solid #333D4C;
+  color:#E8ECF1;font-size:11.5px;font-weight:600;padding:9px 15px;border-radius:20px;z-index:99;
+  box-shadow:0 10px 30px rgba(0,0,0,.6);animation:fade .18s;white-space:nowrap;max-width:88%}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const {useState, useEffect, useRef, useMemo} = React;
+
+/* ---------------------------------------------------------------- icons */
+const P = {
+  menu:"M4 7h16M4 12h16M4 17h16",
+  back:"M15 5l-7 7 7 7",
+  chat:"M4 5h16v11H9l-5 4V5z",
+  box:"M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM4 7.5l8 4.5 8-4.5M12 12v9",
+  brain:"M9 4a3 3 0 0 0-3 3 3 3 0 0 0-1 5.8V16a3 3 0 0 0 3 3h1V4H9zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 1 5.8V16a3 3 0 0 1-3 3h-1V4z",
+  clip:"M9 12l5-5a3 3 0 0 1 4 4l-7 7a5 5 0 0 1-7-7l7-7",
+  note:"M5 4h9l5 5v11H5zM14 4v5h5",
+  clock:"M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
+  gear:"M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1",
+  sliders:"M4 7h7M15 7h5M4 17h3M11 17h9M13 5v4M9 15v4",
+  server:"M4 5h16v5H4zM4 14h16v5H4zM7 7.5h.01M7 16.5h.01",
+  chart:"M4 20V10M10 20V4M16 20v-7M2 20h20",
+  db:"M12 3c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6",
+  lock:"M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3",
+  plus:"M12 5v14M5 12h14",
+  send:"M3 11l18-8-7 18-2.5-7L3 11z",
+  mic:"M12 4a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V7a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3",
+  image:"M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5",
+  camera:"M4 8h3l2-2h6l2 2h3v11H4zM12 16.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
+  file:"M6 3h8l4 4v14H6zM14 3v5h4",
+  link:"M10 14a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7L11 7M14 10a4 4 0 0 0-5.7 0L6 12.3a4 4 0 0 0 5.7 5.7L13 17",
+  paste:"M8 5h8v3H8zM6 6H4v15h16V6h-2",
+  x:"M6 6l12 12M18 6L6 18",
+  check:"M4 12l5 5L20 6",
+  copy:"M9 9h10v12H9zM5 15V3h10",
+  chev:"M9 6l6 6-6 6",
+  bolt:"M13 2L4 14h6l-1 8 9-12h-6l1-8z",
+  refresh:"M4 12a8 8 0 0 1 13.7-5.7L20 8M20 4v4h-4M20 12a8 8 0 0 1-13.7 5.7L4 16M4 20v-4h4",
+  pause:"M8 5v14M16 5v14",
+  play:"M7 4l13 8-13 8V4z",
+  more:"M6 12h.01M12 12h.01M18 12h.01",
+  search:"M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4",
+  download:"M12 3v12M7 11l5 5 5-5M4 21h16",
+  thermo:"M12 4a2 2 0 0 1 2 2v7a4 4 0 1 1-4 0V6a2 2 0 0 1 2-2z",
+  cpu:"M7 7h10v10H7zM4 10h3M4 14h3M17 10h3M17 14h3M10 4v3M14 4v3M10 17v3M14 17v3",
+  eye:"M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  wifi:"M2 9a16 16 0 0 1 20 0M5.5 12.5a11 11 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01",
+  trash:"M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14",
+  star:"M12 3l2.8 6 6.2.9-4.5 4.4 1 6.2L12 17.5 6.5 20.5l1-6.2L3 9.9 9.2 9z",
+  folder:"M3 6h6l2 2h10v11H3z",
+  globe:"M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18z",
+};
+function Icon({name, size=18, stroke=1.7, style}){
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" style={style}>
+      <path d={P[name] || P.chat}/>
+    </svg>
+  );
+}
+
+/* ---------------------------------------------------------------- data */
+const FREE_RAM = 6.1;
+
+const MODELS = [
+  {id:'llama', name:'Llama-3.2-3B-Instruct', short:'Llama-3.2-3B-Q4_K_M', quant:'Q4_K_M',
+   size:1.9, params:'3.1B', ctxMax:'8k', vision:false, tps:12.4, ram:2.1, installed:true, tags:['Small']},
+  {id:'qwen', name:'Qwen2-VL-2B', short:'Qwen2-VL-2B-Q4_K_M', quant:'Q4_K_M + mmproj',
+   size:1.6, params:'2B', ctxMax:'32k', vision:true, tps:11.0, ram:1.9, installed:true, tags:['Vision','Small']},
+  {id:'mistral', name:'Mistral-7B-Instruct', short:'Mistral-7B-Q4_K_M', quant:'Q4_K_M',
+   size:4.1, params:'7B', ctxMax:'32k', vision:false, tps:5.2, ram:5.0, installed:false, tags:[]},
+  {id:'deepseek', name:'DeepSeek-Coder-6.7B', short:'DS-Coder-6.7B-Q4_K_M', quant:'Q4_K_M',
+   size:3.8, params:'6.7B', ctxMax:'16k', vision:false, tps:6.1, ram:4.6, installed:false, tags:['Coder']},
+];
+
+const INITIAL_MESSAGES = [
+  {id:1, role:'user', text:"What's in this label? Is it actually high protein?", images:['IMG_2481.jpg']},
+  {id:2, role:'assistant', text:"It's a nutrition panel for a granola bar. Per serving:\n\n• 240 kcal\n• 12 g protein\n• 8 g fat\n• 26 g carbs · 5 g fiber\n\nProtein is about 20% of calories, which is genuinely high for a bar this size — most sit closer to 10%. The 5 g of fiber helps too, though 9 g of added sugar offsets some of that."},
+  {id:3, role:'user', text:"Would that fit a 2,000 kcal day?"},
+  {id:4, role:'assistant', text:"Comfortably. One bar is 12% of a 2,000 kcal day and covers roughly 24% of a 50 g protein target.\n\n• As a snack: fine\n• As a meal replacement: too small, add fruit or yogurt\n• Pre-workout: decent, but pair with a carb source"},
+];
+
+const REPLIES = {
+  vision:"This looks like a nutrition panel for a granola bar.\n\n• 240 kcal per serving\n• 12 g protein\n• 8 g fat\n• 26 g carbs · 5 g fiber\n\nProtein is roughly 20% of calories, which is high for a bar this size. Want me to estimate how it fits a daily macro target?",
+  text:"All of this ran on-device — nothing left the phone.\n\n• Model: Llama-3.2-3B-Instruct Q4_K_M\n• Backend: Metal · 28 GPU layers\n• Speed: ~12 tok/s sustained\n\nAsk me anything else and I'll answer locally.",
+};
+
+const SCREENS = [
+  {id:'chat',     label:'Chat',                  icon:'chat'},
+  {id:'models',   label:'Model Repository',      icon:'box'},
+  {id:'personas', label:'Personas & Prompts',    icon:'brain'},
+  {id:'kb',       label:'Knowledge Base',        icon:'clip'},
+  {id:'prompts',  label:'Prompt Library',        icon:'note'},
+  {id:'history',  label:'History',               icon:'clock'},
+  {id:'runtime',  label:'Runtime Settings',      icon:'sliders'},
+  {id:'global',   label:'Global Settings',       icon:'gear'},
+  {id:'api',      label:'Local API Server',      icon:'server'},
+  {id:'bench',    label:'Benchmarks & Thermals', icon:'chart'},
+  {id:'storage',  label:'Storage Manager',       icon:'db'},
+  {id:'privacy',  label:'Privacy & Logs',        icon:'lock'},
+  {id:'context',  label:'Context Inspector',     icon:'cpu'},
+];
+
+/* ---------------------------------------------------------------- shared UI */
+function Header({title, sub, onBack, right}){
+  return (
+    <div className="hdr">
+      {onBack
+        ? <button className="iconbtn" onClick={onBack}><Icon name="back"/></button>
+        : <div style={{width:36,flex:'0 0 auto'}}/>}
+      <div className="hdr-t">
+        <div className="hdr-title">{title}</div>
+        {sub && <div className="hdr-sub">{sub}</div>}
+      </div>
+      <div className="hdr-r">{right}</div>
+    </div>
+  );
+}
+
+function Section({label, children, style}){
+  return (
+    <div className="sec" style={style}>
+      {label && <div className="sec-label">{label}</div>}
+      {children}
+    </div>
+  );
+}
+
+function Row({icon, title, sub, value, valueAccent, onClick, right, chevron}){
+  return (
+    <button className="row" onClick={onClick}>
+      {icon && <div className="row-ic"><Icon name={icon} size={16}/></div>}
+      <div className="row-t">
+        <div className="row-title">{title}</div>
+        {sub && <div className="row-sub">{sub}</div>}
+      </div>
+      {value && <div className={"row-v" + (valueAccent ? " acc" : "")}>{value}</div>}
+      {right}
+      {chevron && <span className="chev"><Icon name="chev" size={15}/></span>}
+    </button>
+  );
+}
+
+function Toggle({on, onClick}){
+  return <button className={"toggle" + (on ? " on" : "")} onClick={onClick} aria-pressed={on}><span/></button>;
+}
+
+function Range({label, value, min, max, step, onChange, suffix, hint}){
+  return (
+    <div className="range-row">
+      <div className="range-top">
+        <span>{label}</span>
+        <span className="range-v">{value}{suffix || ''}</span>
+      </div>
+      <input type="range" min={min} max={max} step={step || 1} value={value}
+             onChange={e => onChange(Number(e.target.value))}/>
+      {hint && <div className="range-hint">{hint}</div>}
+    </div>
+  );
+}
+
+function Ring({pct, size=32, stroke=3}){
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  const col = pct > 0.85 ? '#FF7A85' : pct > 0.7 ? '#FFB86B' : '#7C9CFF';
+  return (
+    <svg width={size} height={size} style={{transform:'rotate(-90deg)'}}>
+      <circle cx={size/2} cy={size/2} r={r} stroke="#242B35" strokeWidth={stroke} fill="none"/>
+      <circle cx={size/2} cy={size/2} r={r} stroke={col} strokeWidth={stroke} fill="none"
+        strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - Math.min(pct,1))}
+        style={{transition:'stroke-dashoffset .3s, stroke .3s'}}/>
+    </svg>
+  );
+}
+
+function RichText({text}){
+  return (
+    <div className="rt">
+      {text.split('\n').map((l, i) =>
+        l.startsWith('• ')
+          ? <div className="li" key={i}><span className="bullet"/><span>{l.slice(2)}</span></div>
+          : l.trim() === ''
+            ? <div className="gap" key={i}/>
+            : <div key={i}>{l}</div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Drawer */
+function Drawer({app}){
+  const {setDrawer, go, toast} = app;
+  const close = () => setDrawer(false);
+  return (
+    <div className="scrim" onClick={close}>
+      <div className="drawer" onClick={e => e.stopPropagation()}>
+        <div className="drawer-top">
+          <div className="brand">
+            <div className="logo">LM</div>
+            <div>
+              <div className="brand-name">LocalMind</div>
+              <div className="brand-sub">on-device inference</div>
+            </div>
+          </div>
+          <div className="pill-ok"><span className="dot-mint"/>92%</div>
+        </div>
+
+        <button className="newchat" onClick={() => { close(); go('chat'); toast('New chat started'); }}>
+          <Icon name="plus" size={17}/> New Chat
+        </button>
+
+        <div className="dscroll">
+          <div className="dsec">
+            <div className="dsec-label">Recent</div>
+            {[['Tuning llama.cpp flags','2m'],['Recipe from photo','1h'],['Summarize lease.pdf','1d']].map(([t,m]) => (
+              <button className="ditem" key={t} onClick={() => { close(); go('chat'); toast('Opened “' + t + '”'); }}>
+                <Icon name="chat" size={15}/><span>{t}</span><span className="dv">{m}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="dsec">
+            <div className="dsec-label">Workspace</div>
+            <button className="ditem" onClick={() => { close(); go('models'); }}>
+              <Icon name="box" size={15}/><span>Model Repository</span>
+              <span className="dbadge">3</span>
+            </button>
+            <button className="ditem" onClick={() => { close(); go('personas'); }}>
+              <Icon name="brain" size={15}/><span>Personas &amp; Prompts</span>
+              <span className="chev"><Icon name="chev" size={14}/></span>
+            </button>
+            <button className="ditem" onClick={() => { close(); go('kb'); }}>
+              <Icon name="clip" size={15}/><span>Knowledge Base (RAG)</span>
+              <span className="dbadge">2</span>
+            </button>
+            <button className="ditem" onClick={() => { close(); go('prompts'); }}>
+              <Icon name="note" size={15}/><span>Prompt Library</span>
+              <span className="chev"><Icon name="chev" size={14}/></span>
+            </button>
+            <button className="ditem" onClick={() => { close(); go('history'); }}>
+              <Icon name="clock" size={15}/><span>History</span>
+              <span className="chev"><Icon name="chev" size={14}/></span>
+            </button>
+          </div>
+
+          <div className="dsec">
+            <div className="dsec-label">System</div>
+            <button className="ditem" onClick={() => { close(); go('runtime'); }}>
+              <Icon name="sliders" size={15}/><span>Runtime Settings</span>
+              <span className="chev"><Icon name="chev" size={14}/></span>
+            </button>
+            <button className="ditem" onClick={() => { close(); go('global'); }}>
+              <Icon name="gear" size={15}/><span>Global Settings</span>
+              <span className="chev"><Icon name="chev" size={14}/></span>
+            </button>
+            <button className="ditem" onClick={() => { close(); go('api'); }}>
+              <Icon name="server" size={15}/><span>Local API Server</span>
+              <span className={"badge " + (app.apiOn ? "mint" : "dim")} style={{marginLeft:'auto'}}>
+                {app.apiOn ? 'ON' : 'OFF'}
+              </span>
+            </button>
+            <button className="ditem" onClick={() => { close(); go('bench'); }}>
+              <Icon name="chart" size={15}/><span>Benchmarks &amp; Thermals</span>
+              <span className="chev"><Icon name="chev" size={14}/></span>
+            </button>
+            <button className="ditem" onClick={() => { close(); go('storage'); }}>
+              <Icon name="db" size={15}/><span>Storage Manager</span><span className="dv">14.2 GB</span>
+            </button>
+            <button className="ditem" onClick={() => { close(); go('privacy'); }}>
+              <Icon name="lock" size={15}/><span>Privacy &amp; Logs</span>
+              <span className="chev"><Icon name="chev" size={14}/></span>
+            </button>
+          </div>
+        </div>
+
+        <div className="drawer-foot">
+          <Icon name="lock" size={12}/> OFFLINE · 0 bytes network egress
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Message */
+function Message({m, app}){
+  if (m.role === 'user'){
+    return (
+      <div className="msg user">
+        <div className="bubble user-b">
+          {(m.images || []).map(im => (
+            <div className="img-chip" key={im}><Icon name="image" size={13}/>{im}</div>
+          ))}
+          {m.text && <div>{m.text}</div>}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="msg bot">
+      <div className="avatar">LM</div>
+      <div className="bubble bot-b">
+        <RichText text={m.text}/>
+        {m.streaming && <span className="caret"/>}
+        {!m.streaming && (
+          <div className="actions">
+            <button className="act" onClick={() => app.toast('Generation paused')}>
+              <Icon name="pause" size={12}/> Pause
+            </button>
+            <button className="act" onClick={() => app.toast('Copied to clipboard')}>
+              <Icon name="copy" size={12}/> Copy
+            </button>
+            <button className="act" onClick={() => app.toast('Regenerating…')}>
+              <Icon name="refresh" size={12}/> Retry
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Chat */
+function ChatScreen({app}){
+  const {messages, streaming, tps, loaded, ctxUsed, ctxMax, setDrawer, setAttach,
+         go, sendMessage, pending, setPending, toast} = app;
+  const [draft, setDraft] = useState('');
+  const scrollRef = useRef(null);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
+  const doSend = () => {
+    const text = draft.trim();
+    if (!text && !pending.length) return;
+    sendMessage(text, pending.map(p => p.name));
+    setDraft('');
+    setPending([]);
+  };
+
+  const pasteImage = () => {
+    setPending(p => [...p, {id: Math.random(), type:'image', name:'clipboard.png'}]);
+    toast('Image pasted from clipboard');
+  };
+
+  const pct = ctxUsed / ctxMax;
+
+  return (
+    <div className="screen">
+      <div className="chat-hdr">
+        <button className="iconbtn" onClick={() => setDrawer(true)}><Icon name="menu" size={20}/></button>
+        <button className="model-pill" onClick={() => go('models')}>
+          <span className="dot-live"/>
+          <span className="mp-name">{loaded.short}</span>
+          <Icon name="chev" size={13} style={{transform:'rotate(90deg)',opacity:.6}}/>
+        </button>
+        <button className="ring-btn" onClick={() => go('context')}>
+          <Ring pct={pct}/>
+          <span className="ring-pct">{Math.round(pct * 100)}%</span>
+        </button>
+      </div>
+
+      <div className="chat-stats">
+        <span className="st"><Icon name="bolt" size={11}/>{streaming ? tps : loaded.tps} tok/s</span>
+        <span className="sep">·</span>
+        <span className="st">{loaded.ram} GB</span>
+        <span className="sep">·</span>
+        <span className="st"><Icon name="thermo" size={11}/>nominal</span>
+        <span className="sep">·</span>
+        <span className="st"><Icon name="cpu" size={11}/>{app.rt.gpuLayers} GPU layers</span>
+      </div>
+
+      <div className="msgs" ref={scrollRef}>
+        {messages.map(m => <Message key={m.id} m={m} app={app}/>)}
+      </div>
+
+      <div className="composer-wrap">
+        {pending.length > 0 && (
+          <div className="tray">
+            {pending.map(p => (
+              <div className="tray-chip" key={p.id}>
+                <Icon name={p.type === 'image' ? 'image' : p.type === 'file' ? 'file' : p.type === 'link' ? 'link' : 'mic'} size={12}/>
+                {p.name}
+                <button onClick={() => setPending(ps => ps.filter(x => x.id !== p.id))}>
+                  <Icon name="x" size={12}/>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="composer">
+          <button className="iconbtn" onClick={() => setAttach(true)}><Icon name="plus" size={19}/></button>
+          <input
+            value={draft}
+            onChange={e => setDraft(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') doSend(); }}
+            placeholder="Ask anything…"/>
+          <button className="iconbtn" onClick={() => setAttach(true)}><Icon name="image" size={18}/></button>
+          <button className="send" onClick={doSend} disabled={!draft.trim() && !pending.length}>
+            <Icon name="send" size={17}/>
+          </button>
+        </div>
+
+        <div className="composer-hints">
+          <button onClick={pasteImage}><Icon name="paste" size={12}/> Paste image</button>
+          <span>·</span>
+          <button onClick={() => toast('Listening… (whisper.cpp local)')}><Icon name="mic" size={12}/> Voice</button>
+          <span>·</span>
+          <button onClick={() => go('runtime')}><Icon name="sliders" size={12}/> Sampling</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Attach sheet */
+function AttachSheet({app}){
+  const {setAttach, addAttachment, loaded, toast} = app;
+  const close = () => setAttach(false);
+  const tiles = [
+    {k:'camera', label:'Camera',   icon:'camera'},
+    {k:'image',  label:'Photos',   icon:'image'},
+    {k:'file',   label:'Files',    icon:'file'},
+    {k:'paste',  label:'Paste',    icon:'paste'},
+    {k:'link',   label:'URL',      icon:'link'},
+    {k:'voice',  label:'Voice',    icon:'mic'},
+  ];
+  return (
+    <div className="sheet-scrim" onClick={close}>
+      <div className="sheet" onClick={e => e.stopPropagation()}>
+        <div className="sheet-grip"/>
+        <div className="sheet-title">Add to chat</div>
+        <div className="tiles">
+          {tiles.map(t => {
+            const disabled = !loaded.vision && (t.k === 'image' || t.k === 'camera');
+            return (
+              <div key={t.k} className={"tile" + (disabled ? " off" : "")}
+                   onClick={() => !disabled && addAttachment(t.k)}>
+                <div className="tile-ic"><Icon name={t.icon} size={19}/></div>
+                <div className="tile-lbl">{t.label}</div>
+              </div>
+            );
+          })}
+        </div>
+        <div className="sheet-note">
+          {loaded.vision
+            ? <>Vision adapter <b>mmproj</b> loaded — images will be understood.</>
+            : <>⚠ No vision projector loaded. Switch to a vision model to send images.</>}
+          <br/>PDF text is chunked into the local RAG index, never uploaded.
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Model repo */
+function ModelRepo({app}){
+  const {back, models, setModels, loadedId, setLoadedId, toast} = app;
+  const [q, setQ] = useState('');
+  const [filter, setFilter] = useState('All');
+  const [dl, setDl] = useState({});
+
+  const startDl = (id) => {
+    if (dl[id] != null) return;
+    let p = 0;
+    setDl(d => ({...d, [id]: 0}));
+    const t = setInterval(() => {
+      p += 4 + Math.random() * 6;
+      if (p >= 100){
+        clearInterval(t);
+        setDl(d => ({...d, [id]: 100}));
+        setModels(ms => ms.map(m => m.id === id ? {...m, installed: true} : m));
+        toast('Model downloaded — ready to load');
+      } else {
+        setDl(d => ({...d, [id]: p}));
+      }
+    }, 170);
+  };
+
+  const match = m => {
+    const byQ = !q || m.name.toLowerCase().includes(q.toLowerCase());
+    const byF = filter === 'All'
+      || (filter === 'Vision' && m.vision)
+      || (filter === 'Coder' && m.tags.includes('Coder'))
+      || (filter === 'Small' && m.tags.includes('Small'))
+      || (filter === 'Installed' && m.installed);
+    return byQ && byF;
+  };
+
+  const installed = models.filter(m => m.installed && match(m));
+  const available = models.filter(m => !m.installed && match(m));
+
+  return (
+    <div className="screen">
+      <Header title="Model Repository" onBack={back}
+        right={<button className="iconbtn" onClick={() => toast('Paste a Hugging Face URL to import')}><Icon name="plus" size={19}/></button>}/>
+
+      <div className="scroll">
+        <div className="search">
+          <Icon name="search" size={16}/>
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search models, or paste an HF link…"/>
+        </div>
+
+        <div className="chips" style={{marginBottom:16}}>
+          {['All','Installed','Vision','Coder','Small'].map(f => (
+            <button key={f} className={"chip" + (filter === f ? " on" : "")} onClick={() => setFilter(f)}>{f}</button>
+          ))}
+        </div>
+
+        <Section label="Installed">
+          <div className="card">
+            {installed.length === 0 && <div className="kv"><span>No matches</span><span>—</span></div>}
+            {installed.map(m => (
+              <div className="modelrow" key={m.id}>
+                <div className={"mdot " + (m.id === loadedId ? "on" : "off")}/>
+                <div style={{flex:1, minWidth:0}}>
+                  <div className="mname">{m.name}</div>
+                  <div className="mmeta">{m.quant} · {m.size} GB · {m.params} · ctx {m.ctxMax}</div>
+                  <div className="mtags">
+                    {m.vision && <span className="badge blue">VISION</span>}
+                    <span className="badge mint">★ {m.tps} tok/s</span>
+                    {m.id === loadedId && <span className="badge blue">LOADED</span>}
+                  </div>
+                </div>
+                {m.id === loadedId
+                  ? <button className="mini" onClick={() => toast('Already loaded')}>Loaded</button>
+                  : <button className="mini pri" onClick={() => { setLoadedId(m.id); toast(m.name + ' loaded'); }}>Load</button>}
+              </div>
+            ))}
+          </div>
+        </Section>
+
+        <Section label="Available">
+          <div className="card">
+            {available.length === 0 && <div className="kv"><span>Nothing here</span><span>—</span></div>}
+            {available.map(m => {
+              const prog = dl[m.id];
+              const tooBig = m.size + 0.4 > FREE_RAM;
+              return (
+                <div className="modelrow" key={m.id}>
+                  <div className="mdot off"/>
+                  <div style={{flex:1, minWidth:0}}>
+                    <div className="mname">{m.name}</div>
+                    <div className="mmeta">{m.quant} · {m.size} GB · {m.params}</div>
+                    <div className="mtags">
+                      {m.tags.map(t => <span className="badge dim" key={t}>{t.toUpperCase()}</span>)}
+                      <span className={"badge " + (tooBig ? "warn" : "mint")}>
+                        {tooBig ? '⚠ needs ~' + (m.size + 0.4).toFixed(1) + ' GB' : 'fits in RAM'}
+                      </span>
+                    </div>
+                    {prog != null && prog < 100 && (
+                      <div className="progress"><i style={{width: prog + '%'}}/></div>
+                    )}
+                  </div>
+                  {prog != null && prog < 100
+                    ? <button className="mini" disabled>{Math.round(prog)}%</button>
+                    : <button className="mini pri" onClick={() => startDl(m.id)}>
+                        <Icon name="download" size={12} style={{verticalAlign:'-2px',marginRight:3}}/>Get
+                      </button>}
+                </div>
+              );
+            })}
+          </div>
+        </Section>
+
+        <div className="warnbox">
+          <Icon name="thermo" size={15}/>
+          <div>2 models exceed your free RAM ({FREE_RAM} GB while the browser is open). Quant fit is checked before download, not after.</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Runtime */
+function Runtime({app}){
+  const {back, rt, setRt, loaded, toast} = app;
+  const set = (k, v) => setRt({...rt, [k]: v});
+  const est = (loaded.size * 1.05 + (rt.ctx / 8192) * 0.62 + (rt.draft ? 0.4 : 0)
+              + (rt.kv === 'Q8' ? 0 : 0.3)).toFixed(1);
+  const over = Number(est) > FREE_RAM;
+
+  return (
+    <div className="screen">
+      <Header title="Runtime Settings" sub={loaded.short} onBack={back}
+        right={<button className="mini" onClick={() => { toast('Runtime settings reset'); }}>Reset</button>}/>
+
+      <div className="scroll">
+        <Section label="Backend">
+          <div className="card">
+            <div className="row">
+              <div className="row-ic"><Icon name="cpu" size={16}/></div>
+              <div className="row-t"><div className="row-title">Acceleration</div>
+                <div className="row-sub">Metal · GPU offload active</div></div>
+              <div className="chips" style={{padding:0}}>
+                {['CPU','GPU','NPU'].map(a => (
+                  <button key={a} className={"chip" + (rt.accel === a ? " on" : "")}
+                          onClick={() => set('accel', a)}>{a}</button>
+                ))}
+              </div>
+            </div>
+            <Range label="GPU layers" value={rt.gpuLayers} min={0} max={64} onChange={v => set('gpuLayers', v)}
+                   hint="Higher = faster, more VRAM pressure"/>
+            <Range label="Threads" value={rt.threads} min={1} max={12} onChange={v => set('threads', v)}/>
+          </div>
+        </Section>
+
+        <Section label="Context">
+          <div className="card">
+            <Range label="Context length" value={rt.ctx} min={2048} max={32768} step={1024}
+                   onChange={v => set('ctx', v)} hint="Larger context costs RAM linearly"/>
+            <div className="range-row">
+              <div className="range-top"><span>KV cache quant</span></div>
+              <div className="chips" style={{padding:0, marginTop:8}}>
+                {['Q4','Q8','FP16'].map(k => (
+                  <button key={k} className={"chip" + (rt.kv === k ? " on" : "")} onClick={() => set('kv', k)}>{k}</button>
+                ))}
+              </div>
+            </div>
+            <Row icon="bolt" title="Flash attention" sub="Reduces KV memory on long contexts"
+                 right={<Toggle on={rt.flash} onClick={() => set('flash', !rt.flash)}/>}/>
+          </div>
+        </Section>
+
+        <Section label="Sampling defaults">
+          <div className="card">
+            <Range label="Temperature" value={rt.temp} min={0} max={2} step={0.05} onChange={v => set('temp', v)}/>
+            <Range label="Top-p" value={rt.topP} min={0} max={1} step={0.01} onChange={v => set('topP', v)}/>
+            <Range label="Repeat penalty" value={rt.repeat} min={1} max={1.5} step={0.01} onChange={v => set('repeat', v)}/>
+          </div>
+        </Section>
+
+        <Section label="Behaviour">
+          <div className="card">
+            <div className="range-row">
+              <div className="range-top"><span>Auto-unload after</span></div>
+              <div className="chips" style={{padding:0, marginTop:8}}>
+                {[1,5,10,30].map(m => (
+                  <button key={m} className={"chip" + (rt.autoUnload === m ? " on" : "")}
+                          onClick={() => set('autoUnload', m)}>{m} min</button>
+                ))}
+              </div>
+            </div>
+            <Row icon="eye" title="Keep in RAM (foreground)" sub="Avoid reload latency while chatting"
+                 right={<Toggle on={rt.keepWarm} onClick={() => set('keepWarm', !rt.keepWarm)}/>}/>
+            <Row icon="thermo" title="Thermal guard" sub="Drop GPU layers when the device heats up"
+                 value={rt.thermal} valueAccent onClick={() => {
+                   const opts = ['throttle','pause','off'];
+                   set('thermal', opts[(opts.indexOf(rt.thermal) + 1) % opts.length]);
+                 }} chevron/>
+            <Row icon="bolt" title="Draft model (spec. decoding)" sub="Up to ~2× speed on capable devices"
+                 right={<Toggle on={rt.draft} onClick={() => set('draft', !rt.draft)}/>}/>
+          </div>
+        </Section>
+
+        <div className={"warnbox" + (over ? "" : "")}
+             style={over ? {} : {background:'rgba(110,231,183,.07)', borderColor:'rgba(110,231,183,.2)', color:'#8FE7C4'}}>
+          <Icon name={over ? 'thermo' : 'check'} size={15}/>
+          <div>Estimated RAM <b>{est} GB</b> · free {FREE_RAM} GB{over ? ' — this will swap and get slow.' : ' — fits comfortably.'}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Global settings */
+function GlobalSettings({app}){
+  const {back, gs, setGs, toast} = app;
+  const cycle = (k, opts) => {
+    const i = opts.indexOf(gs[k]);
+    setGs({...gs, [k]: opts[(i + 1) % opts.length]});
+  };
+  return (
+    <div className="screen">
+      <Header title="Global Settings" onBack={back}/>
+      <div className="scroll">
+        <Section label="Appearance">
+          <div className="card">
+            <Row icon="eye" title="Theme" value={gs.theme} onClick={() => cycle('theme', ['System','Dark','Light'])} chevron/>
+            <Range label="Font size" value={gs.fontSize} min={12} max={20} onChange={v => setGs({...gs, fontSize: v})} suffix=" px"/>
+            <Row icon="note" title="Code blocks" sub="Monospace + soft wrap"
+                 right={<Toggle on={gs.mono} onClick={() => setGs({...gs, mono: !gs.mono})}/>}/>
+          </div>
+        </Section>
+
+        <Section label="Input & output">
+          <div className="card">
+            <Row icon="box" title="Default model" value={app.loaded.short} valueAccent onClick={() => app.go('models')} chevron/>
+            <Row icon="send" title="Enter key" value={gs.enterKey} onClick={() => cycle('enterKey', ['newline','send'])} chevron/>
+            <Row icon="mic" title="Local speech-to-text" sub="whisper.cpp · base.en · 74 MB"
+                 right={<Toggle on={gs.stt} onClick={() => setGs({...gs, stt: !gs.stt})}/>}/>
+            <Row icon="play" title="Local text-to-speech" value="af_heart" onClick={() => toast('Voice picker')} chevron/>
+          </div>
+        </Section>
+
+        <Section label="Data & privacy">
+          <div className="card">
+            <Row icon="wifi" title="Offline mode" sub="Block all network egress, no exceptions"
+                 right={<Toggle on={gs.offline} onClick={() => setGs({...gs, offline: !gs.offline})}/>}/>
+            <Row icon="lock" title="Encrypt local database" sub="SQLCipher · derived from device key"
+                 right={<Toggle on={gs.encrypt} onClick={() => setGs({...gs, encrypt: !gs.encrypt})}/>}/>
+            <Row icon="download" title="Export all data" sub="Markdown · JSONL · model manifest"
+                 onClick={() => toast('Preparing export…')} chevron/>
+            <Row icon="trash" title="Delete all conversations" onClick={() => toast('Hold to confirm')} chevron/>
+          </div>
+        </Section>
+
+        <Section label="Integrations">
+          <div className="card">
+            <Row icon="folder" title="Share-sheet target" sub="Send text or images from any app"
+                 right={<Toggle on={gs.share} onClick={() => setGs({...gs, share: !gs.share})}/>}/>
+            <Row icon="star" title="Home-screen widget" sub="“Ask LocalMind” quick action"
+                 right={<Toggle on={gs.widget} onClick={() => setGs({...gs, widget: !gs.widget})}/>}/>
+            <Row icon="mic" title="Siri / Shortcuts" value="Setup" valueAccent onClick={() => toast('Shortcuts setup')} chevron/>
+          </div>
+        </Section>
+
+        <Section label="About">
+          <div className="card">
+            <div className="kv"><span>Version</span><span>1.0.0 (build 42)</span></div>
+            <div className="kv"><span>Runtime</span><span>llama.cpp b4f21</span></div>
+            <Row icon="file" title="Licenses" onClick={() => toast('Open-source licenses')} chevron/>
+          </div>
+        </Section>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Context inspector */
+function ContextInspector({app}){
+  const {back, ctxUsed, ctxMax, gs} = app;
+  const sys = 312, kb = 1204;
+  const hist = Math.max(0, ctxUsed - sys - kb);
+  const total = sys + kb + hist;
+  const free = ctxMax - total;
+  const seg = (n) => ({width: (n / ctxMax * 100) + '%'});
+
+  return (
+    <div className="screen">
+      <Header title="Context Inspector" sub={total.toLocaleString() + ' / ' + ctxMax.toLocaleString() + ' tokens'} onBack={back}/>
+      <div className="scroll">
+        <div className="card" style={{padding:'16px 14px'}}>
+          <div className="bar" style={{height:14, margin:0}}>
+            <i style={{...seg(sys), background:'#7C9CFF'}}/>
+            <i style={{...seg(kb), background:'#6EE7B7'}}/>
+            <i style={{...seg(hist), background:'#FFB86B'}}/>
+          </div>
+          <div style={{fontSize:11, color:'#6B7484', marginTop:10, textAlign:'center', fontWeight:600}}>
+            {Math.round(total / ctxMax * 100)}% used · {free.toLocaleString()} tokens free
+          </div>
+          <div className="legend">
+            <div className="lg"><i style={{background:'#7C9CFF'}}/>System prompt<b>{sys}</b></div>
+            <div className="lg"><i style={{background:'#6EE7B7'}}/>Knowledge (RAG)<b>{kb.toLocaleString()}</b></div>
+            <div className="lg"><i style={{background:'#FFB86B'}}/>Chat history<b>{hist.toLocaleString()}</b></div>
+            <div className="lg"><i style={{background:'#1B212B'}}/>Free<b>{free.toLocaleString()}</b></div>
+          </div>
+        </div>
+
+        <Section label="Compaction">
+          <div className="card">
+            <Range label="Auto-summarize at" value={app.compactAt} min={50} max={95} step={5}
+                   onChange={v => app.setCompactAt(v)} suffix="%"/>
+            <Row icon="note" title="Summarizer model" value="same model" onClick={() => app.toast('Pick summarizer')} chevron/>
+            <Row icon="clip" title="Pin messages" sub="Pinned turns are never evicted"
+                 value="3 pinned" valueAccent onClick={() => app.toast('3 messages pinned')} chevron/>
+          </div>
+        </Section>
+
+        <Section label="Debug">
+          <div className="card">
+            <Row icon="eye" title="View tokenized prompt" sub="See exactly what the model receives"
+                 onClick={() => app.toast('Opening tokenized view…')} chevron/>
+            <Row icon="refresh" title="Compact now" onClick={() => app.toast('Compacting conversation…')} chevron/>
+          </div>
+        </Section>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- API server */
+function ApiServer({app}){
+  const {back, apiOn, setApiOn, toast} = app;
+  return (
+    <div className="screen">
+      <Header title="Local API Server" onBack={back}
+        right={<Toggle on={apiOn} onClick={() => { setApiOn(!apiOn); toast(apiOn ? 'Server stopped' : 'Server listening on LAN'); }}/>}/>
+
+      <div className="scroll">
+        <div className="card" style={{padding:14}}>
+          <div style={{fontSize:12, color:'#8B94A3', lineHeight:1.65}}>
+            Serve this device as an <b style={{color:'#DCE2EB'}}>OpenAI-compatible endpoint</b> on your local network.
+          </div>
+        </div>
+
+        <Section label="Endpoint">
+          <div className="card">
+            <div className="kv"><span>Status</span>
+              <span style={{color: apiOn ? '#6EE7B7' : '#7E8797'}}>● {apiOn ? 'running' : 'stopped'}</span></div>
+            <div className="kv"><span>Address</span><span style={{fontSize:11}}>http://192.168.1.42:8080/v1</span></div>
+            <div className="kv"><span>Model id</span><span>local-llama-3.2</span></div>
+            <div className="kv"><span>API key</span><span>••••••••</span></div>
+            <div className="kv"><span>Bind</span><span>LAN only</span></div>
+            <div className="kv"><span>Max concurrency</span><span>1</span></div>
+            <div className="kv"><span>Idle unload</span><span>10 min</span></div>
+          </div>
+        </Section>
+
+        <Section label="Example">
+          <div className="code">{`curl http://192.168.1.42:8080/v1/chat/completions \\
+  -H "Authorization: Bearer sk-local-••••" \\
+  -d '{"model":"local-llama-3.2",
+       "messages":[{"role":"user",
+       "content":"hi"}]}'`}</div>
+        </Section>
+
+        {apiOn && (
+          <div className="warnbox">
+            <Icon name="wifi" size={15}/>
+            <div>While on, other devices on this Wi-Fi can query the loaded model. Bind is limited to LAN, never the internet.</div>
+          </div>
+        )}
+
+        <Section label="Recent requests">
+          <div className="card">
+            <div className="kv"><span>POST /chat/completions</span><span>200 · 412 tok</span></div>
+            <div className="kv"><span>GET /models</span><span>200</span></div>
+            <div className="kv"><span>POST /chat/completions</span><span>200 · 88 tok</span></div>
+          </div>
+        </Section>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Personas */
+function Personas({app}){
+  const {back, toast} = app;
+  const list = [
+    {n:'Default assistant', d:'Helpful, concise, no filler.', p:'You are a helpful on-device assistant.', on:true},
+    {n:'Code reviewer', d:'Terse, focuses on bugs and edge cases.', p:'You are a senior engineer reviewing diffs…'},
+    {n:'Sous-chef', d:'Adapts to what is in the fridge.', p:'You are a practical home cook…'},
+    {n:'Study tutor', d:'Socratic, asks before answering.', p:'Never give the answer immediately…'},
+  ];
+  return (
+    <div className="screen">
+      <Header title="Personas & Prompts" sub="4 personas · 1 active" onBack={back}
+        right={<button className="iconbtn" onClick={() => toast('New persona')}><Icon name="plus" size={19}/></button>}/>
+      <div className="scroll">
+        <div className="card">
+          {list.map(p => (
+            <div className="modelrow" key={p.n} onClick={() => toast(p.n + ' activated')} style={{cursor:'pointer'}}>
+              <div className={"mdot " + (p.on ? "on" : "off")}/>
+              <div style={{flex:1}}>
+                <div className="mname">{p.n}</div>
+                <div className="mmeta">{p.d}</div>
+                <div className="mmeta" style={{color:'#4E5766', fontStyle:'italic', marginTop:5}}>“{p.p}”</div>
+              </div>
+              {p.on && <span className="badge mint">ACTIVE</span>}
+            </div>
+          ))}
+        </div>
+        <div className="warnbox" style={{background:'rgba(124,156,255,.07)', borderColor:'rgba(124,156,255,.2)', color:'#A9BCF0'}}>
+          <Icon name="brain" size={15}/>
+          <div>Personas are just system prompts stored locally — they travel with the conversation, not the model.</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Knowledge base */
+function KnowledgeBase({app}){
+  const {back, toast} = app;
+  const docs = [
+    {n:'lease-2024.pdf', c:'48 chunks', s:'2.1 MB', st:'indexed'},
+    {n:'nutrition-label.jpg', c:'1 chunk (OCR)', s:'840 KB', st:'indexed'},
+    {n:'project-notes.md', c:'12 chunks', s:'18 KB', st:'queued'},
+  ];
+  return (
+    <div className="screen">
+      <Header title="Knowledge Base" sub="On-device RAG · all-MiniLM-L6 · 22 MB" onBack={back}
+        right={<button className="iconbtn" onClick={() => toast('Add document')}><Icon name="plus" size={19}/></button>}/>
+      <div className="scroll">
+        <div className="card">
+          {docs.map(d => (
+            <div className="modelrow" key={d.n}>
+              <div className="row-ic" style={{marginTop:2}}><Icon name="file" size={15}/></div>
+              <div style={{flex:1}}>
+                <div className="mname">{d.n}</div>
+                <div className="mmeta">{d.c} · {d.s}</div>
+              </div>
+              <span className={"badge " + (d.st === 'indexed' ? 'mint' : 'warn')}>{d.st.toUpperCase()}</span>
+            </div>
+          ))}
+        </div>
+        <Section label="Index">
+          <div className="card">
+            <div className="kv"><span>Chunks stored</span><span>61</span></div>
+            <div className="kv"><span>Embedding model</span><span>all-MiniLM-L6-v2</span></div>
+            <div className="kv"><span>Vector index size</span><span>3.4 MB</span></div>
+            <Row icon="refresh" title="Rebuild index" onClick={() => toast('Re-indexing…')} chevron/>
+          </div>
+        </Section>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Prompt library */
+function PromptLibrary({app}){
+  const {back, toast} = app;
+  const prompts = [
+    {n:'Summarize clipboard', v:'{{clipboard}}', d:'Condense whatever is on the clipboard into 5 bullets.'},
+    {n:'Explain this image', v:'{{image}}', d:'Describe the image and answer any question visible in it.'},
+    {n:'Daily standup', v:'{{date}}', d:'Turn these notes into a standup update.'},
+    {n:'Regex helper', v:'', d:'Write a regex for the following, plus 3 test cases.'},
+  ];
+  return (
+    <div className="screen">
+      <Header title="Prompt Library" sub="4 prompts · variables supported" onBack={back}
+        right={<button className="iconbtn" onClick={() => toast('New prompt')}><Icon name="plus" size={19}/></button>}/>
+      <div className="scroll">
+        <div className="card">
+          {prompts.map(p => (
+            <div className="modelrow" key={p.n} onClick={() => toast('Inserted “' + p.n + '”')} style={{cursor:'pointer'}}>
+              <div className="row-ic" style={{marginTop:2}}><Icon name="note" size={15}/></div>
+              <div style={{flex:1}}>
+                <div className="mname">{p.n}</div>
+                <div className="mmeta">{p.d}</div>
+                {p.v && <div className="mtags"><span className="badge blue">{p.v}</span></div>}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="warnbox" style={{background:'rgba(124,156,255,.07)', borderColor:'rgba(124,156,255,.2)', color:'#A9BCF0'}}>
+          <Icon name="bolt" size={15}/>
+          <div>Variables like <b>{"{{clipboard}}"}</b> and <b>{"{{image}}"}</b> resolve on insert — no typing required.</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- History */
+function History({app}){
+  const {back, toast} = app;
+  const groups = [
+    ['Today', [['Tuning llama.cpp flags','12 messages','2m'],['Recipe from photo','6 messages','1h']]],
+    ['Yesterday', [['Summarize lease.pdf','24 messages','1d'],['Regex for log lines','9 messages','1d']]],
+    ['Last week', [['Weekend trip plan','31 messages','5d'],['Explain Rust lifetimes','14 messages','6d']]],
+  ];
+  return (
+    <div className="screen">
+      <Header title="History" sub="87 conversations" onBack={back}
+        right={<button className="iconbtn" onClick={() => toast('Search conversations')}><Icon name="search" size={18}/></button>}/>
+      <div className="scroll">
+        {groups.map(([label, items]) => (
+          <Section label={label} key={label}>
+            <div className="card">
+              {items.map(([t, m, when]) => (
+                <div className="modelrow" key={t} onClick={() => toast('Opened “' + t + '”')} style={{cursor:'pointer'}}>
+                  <div className="row-ic" style={{marginTop:2}}><Icon name="chat" size={15}/></div>
+                  <div style={{flex:1}}>
+                    <div className="mname">{t}</div>
+                    <div className="mmeta">{m}</div>
+                  </div>
+                  <span className="row-v">{when}</span>
+                </div>
+              ))}
+            </div>
+          </Section>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Benchmarks */
+function Benchmarks({app}){
+  const {back, models} = app;
+  const rows = models.map(m => ({n: m.name, tps: m.tps}));
+  const max = Math.max(...rows.map(r => r.tps));
+  return (
+    <div className="screen">
+      <Header title="Benchmarks & Thermals" sub="Measured on this device" onBack={back}/>
+      <div className="scroll">
+        <Section label="Throughput (tok/s)">
+          <div className="card" style={{padding:'14px'}}>
+            {rows.map(r => (
+              <div key={r.n} style={{marginBottom:14}}>
+                <div style={{display:'flex', justifyContent:'space-between', fontSize:11.5, marginBottom:6}}>
+                  <span style={{color:'#C7CED9', fontWeight:600}}>{r.n}</span>
+                  <span style={{color:'#9DB6FF', fontWeight:700}}>{r.tps}</span>
+                </div>
+                <div style={{height:7, borderRadius:4, background:'#1B212B', overflow:'hidden'}}>
+                  <i style={{display:'block', height:'100%', width: (r.tps / max * 100) + '%',
+                             background:'linear-gradient(90deg,#4C6BE0,#7C9CFF)', borderRadius:4}}/>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Section>
+
+        <Section label="Session">
+          <div className="card">
+            <div className="kv"><span>Thermal state</span><span style={{color:'#6EE7B7'}}>nominal</span></div>
+            <div className="kv"><span>Battery impact</span><span>−4.1 %/hr</span></div>
+            <div className="kv"><span>Peak RAM</span><span>2.4 GB</span></div>
+            <div className="kv"><span>Sustained for</span><span>18 min</span></div>
+          </div>
+        </Section>
+
+        <Section label="Thermal history (1h)">
+          <div className="card" style={{padding:'14px'}}>
+            <svg width="100%" height="70" viewBox="0 0 300 70" preserveAspectRatio="none">
+              <polyline fill="none" stroke="#7C9CFF" strokeWidth="2" strokeLinejoin="round"
+                points="0,52 30,48 60,44 90,50 120,38 150,34 180,42 210,30 240,26 270,32 300,24"/>
+              <polyline fill="none" stroke="#FFB86B" strokeWidth="1.5" strokeDasharray="3 3"
+                points="0,60 300,60"/>
+            </svg>
+            <div style={{display:'flex', justifyContent:'space-between', fontSize:10, color:'#5B6473', marginTop:8}}>
+              <span>−60 min</span><span>now</span>
+            </div>
+          </div>
+        </Section>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Storage */
+function Storage({app}){
+  const {back, toast} = app;
+  const parts = [['Models', 12.4, '#7C9CFF'], ['Database', 1.2, '#6EE7B7'], ['Cache', 0.6, '#FFB86B']];
+  const total = 14.2;
+  return (
+    <div className="screen">
+      <Header title="Storage Manager" sub={total + ' GB used'} onBack={back}/>
+      <div className="scroll">
+        <div className="card" style={{padding:'16px 14px'}}>
+          <div className="bar" style={{margin:0, height:14}}>
+            {parts.map(([n, v, c]) => <i key={n} style={{width:(v/total*100)+'%', background:c}}/>)}
+          </div>
+          <div className="legend">
+            {parts.map(([n, v, c]) => (
+              <div className="lg" key={n}><i style={{background:c}}/>{n}<b>{v} GB</b></div>
+            ))}
+          </div>
+        </div>
+
+        <Section label="Models">
+          <div className="card">
+            {[['Llama-3.2-3B-Q4_K_M','1.9 GB'],['Qwen2-VL-2B-Q4_K_M','1.6 GB'],['Mistral-7B-Q4_K_M','4.1 GB'],
+              ['DS-Coder-6.7B-Q4_K_M','3.8 GB'],['Embedding (MiniLM)','22 MB']].map(([n, s]) => (
+              <div className="modelrow" key={n}>
+                <div className="row-ic" style={{marginTop:2}}><Icon name="box" size={15}/></div>
+                <div style={{flex:1}}><div className="mname">{n}</div><div className="mmeta">{s}</div></div>
+                <button className="mini" onClick={() => toast('Removed ' + n)}>Remove</button>
+              </div>
+            ))}
+          </div>
+        </Section>
+
+        <Section label="Cleanup">
+          <div className="card">
+            <Row icon="trash" title="Clear KV cache" value="0.6 GB" onClick={() => toast('Cache cleared')} chevron/>
+            <Row icon="db" title="Vacuum database" sub="Reclaim fragmented space"
+                 onClick={() => toast('Vacuuming…')} chevron/>
+          </div>
+        </Section>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Privacy */
+function Privacy({app}){
+  const {back, gs, setGs, toast} = app;
+  return (
+    <div className="screen">
+      <Header title="Privacy & Logs" onBack={back}/>
+      <div className="scroll">
+        <div className="offlinecard">
+          <div className="big">0 bytes</div>
+          <div className="lbl">Network egress this session</div>
+          <div style={{marginTop:12, display:'flex', justifyContent:'center', gap:6}}>
+            <span className="badge mint">OFFLINE</span>
+            <span className="badge dim">NO TELEMETRY</span>
+          </div>
+        </div>
+
+        <Section label="Controls">
+          <div className="card">
+            <Row icon="wifi" title="Offline mode" sub="Hard-block every socket"
+                 right={<Toggle on={gs.offline} onClick={() => setGs({...gs, offline: !gs.offline})}/>}/>
+            <Row icon="lock" title="Encrypt database" sub="SQLCipher · device key"
+                 right={<Toggle on={gs.encrypt} onClick={() => setGs({...gs, encrypt: !gs.encrypt})}/>}/>
+            <Row icon="eye" title="Prompt logging" sub="Store prompts for 7 days locally"
+                 right={<Toggle on={gs.logging} onClick={() => setGs({...gs, logging: !gs.logging})}/>}/>
+          </div>
+        </Section>
+
+        <Section label="Event log">
+          <div className="card">
+            {[['10:42','model.load','llama-3.2-3b'],['10:42','net.block','egress denied'],
+              ['10:41','rag.index','lease-2024.pdf'],['10:38','db.write','conversation saved']].map(([t, e, d]) => (
+              <div className="kv" key={t + e}>
+                <span style={{fontFamily:'ui-monospace,monospace', fontSize:11}}>{t} · {e}</span>
+                <span style={{fontSize:10.5, color:'#6B7484', fontWeight:500}}>{d}</span>
+              </div>
+            ))}
+          </div>
+        </Section>
+
+        <div style={{marginTop:18}}>
+          <button className="mini" style={{width:'100%', padding:'11px'}}
+                  onClick={() => toast('Exporting encrypted archive…')}>
+            Export all data
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- App */
+const SCREEN_COMPONENTS = {
+  chat: ChatScreen, models: ModelRepo, runtime: Runtime, global: GlobalSettings,
+  context: ContextInspector, api: ApiServer, personas: Personas, kb: KnowledgeBase,
+  prompts: PromptLibrary, history: History, bench: Benchmarks, storage: Storage, privacy: Privacy,
+};
+
+function App(){
+  const [screen, setScreen] = useState('chat');
+  const [hist, setHist] = useState([]);
+  const [drawer, setDrawer] = useState(false);
+  const [attach, setAttach] = useState(false);
+  const [toastMsg, setToastMsg] = useState(null);
+  const [pending, setPending] = useState([]);
+
+  const [models, setModels] = useState(MODELS);
+  const [loadedId, setLoadedId] = useState('llama');
+  const [messages, setMessages] = useState(INITIAL_MESSAGES);
+  const [streaming, setStreaming] = useState(false);
+  const [tps, setTps] = useState(12.4);
+  const [apiOn, setApiOn] = useState(false);
+  const [compactAt, setCompactAt] = useState(85);
+
+  const [rt, setRt] = useState({
+    accel:'GPU', gpuLayers:28, threads:6, ctx:8192, kv:'Q8', flash:true,
+    temp:0.7, topP:0.95, repeat:1.1, autoUnload:5, keepWarm:true,
+    thermal:'throttle', draft:false,
+  });
+
+  const [gs, setGs] = useState({
+    theme:'System', fontSize:15, mono:true, enterKey:'newline', stt:true,
+    offline:true, encrypt:false, share:true, widget:true, logging:true,
+  });
+
+  const loaded = models.find(m => m.id === loadedId) || models[0];
+
+  const go = (s) => { setHist(h => [...h, screen]); setScreen(s); setDrawer(false); };
+  const back = () => {
+    if (!hist.length) return;
+    setScreen(hist[hist.length - 1]);
+    setHist(hist.slice(0, -1));
+  };
+  const toast = (m) => setToastMsg(m);
+
+  useEffect(() => {
+    if (!toastMsg) return;
+    const t = setTimeout(() => setToastMsg(null), 1900);
+    return () => clearTimeout(t);
+  }, [toastMsg]);
+
+  // live tok/s jitter while generating
+  useEffect(() => {
+    if (!streaming) { setTps(loaded.tps); return; }
+    const t = setInterval(() => setTps(+(loaded.tps - 0.8 + Math.random() * 1.6).toFixed(1)), 700);
+    return () => clearInterval(t);
+  }, [streaming, loaded.tps]);
+
+  const streamRef = useRef(null);
+  useEffect(() => () => clearInterval(streamRef.current), []);
+
+  const sendMessage = (text, images) => {
+    clearInterval(streamRef.current);
+    const uid = Date.now();
+    const aid = uid + 1;
+    const reply = (images && images.length) ? REPLIES.vision : REPLIES.text;
+    const words = reply.split(' ');
+
+    setMessages(m => [...m,
+      {id: uid, role: 'user', text, images},
+      {id: aid, role: 'assistant', text: '', streaming: true},
+    ]);
+    setStreaming(true);
+
+    let i = 0;
+    streamRef.current = setInterval(() => {
+      i += 1;
+      setMessages(m => m.map(x => x.id === aid
+        ? {...x, text: words.slice(0, i).join(' '), streaming: i < words.length}
+        : x));
+      if (i >= words.length) {
+        clearInterval(streamRef.current);
+        setStreaming(false);
+      }
+    }, 110);
+  };
+
+  const ctxMax = rt.ctx;
+  const ctxUsed = useMemo(() => {
+    const base = 312 + 1204;
+    const body = messages.reduce((a, m) =>
+      a + Math.round((m.text || '').split(/\s+/).filter(Boolean).length * 1.35)
+        + (m.images ? m.images.length * 576 : 0), 0);
+    return Math.min(ctxMax, base + body);
+  }, [messages, ctxMax]);
+
+  const NAMES = {
+    camera:'IMG_2490.jpg', image:'IMG_2481.jpg', file:'notes.pdf',
+    paste:'clipboard.png', link:'https://example.com/article', voice:'voice-memo.m4a',
+  };
+  const addAttachment = (k) => {
+    const type = (k === 'camera' || k === 'image' || k === 'paste') ? 'image'
+      : k === 'file' ? 'file' : k === 'link' ? 'link' : 'voice';
+    setPending(p => [...p, {id: Math.random(), type, name: NAMES[k]}]);
+    setAttach(false);
+    toast(k === 'paste' ? 'Pasted from clipboard' : 'Attached ' + NAMES[k]);
+  };
+
+  const app = {
+    screen, go, back, drawer, setDrawer, attach, setAttach, toast,
+    models, setModels, loadedId, setLoadedId, loaded,
+    messages, streaming, tps, sendMessage, ctxUsed, ctxMax,
+    pending, setPending, addAttachment,
+    rt, setRt, gs, setGs, apiOn, setApiOn, compactAt, setCompactAt,
+  };
+
+  const Cur = SCREEN_COMPONENTS[screen] || ChatScreen;
+
+  return (
+    <React.Fragment>
+      <div className="nav-panel">
+        <div className="nav-title">Local<span>Mind</span> — Prototype</div>
+        <div className="nav-sub">Click any screen to jump straight there.</div>
+        <div className="nav-list">
+          {SCREENS.map(s => (
+            <button key={s.id} className={"nav-item" + (screen === s.id ? " on" : "")}
+                    onClick={() => { setHist([]); setScreen(s.id); setDrawer(false); }}>
+              <Icon name={s.icon} size={15}/>{s.label}
+            </button>
+          ))}
+        </div>
+        <div className="nav-note">
+          Everything is simulated locally — send a message to watch streaming, drag runtime
+          sliders to watch the RAM estimate, download a model, flip offline mode.
+        </div>
+      </div>
+
+      <div className="phone">
+        <div className="island"/>
+        <div className="statusbar">
+          <span>9:41</span>
+          <div className="sb-r">
+            <div className="sb-bars"><i/><i/><i/><i/></div>
+            <Icon name="wifi" size={13}/>
+            <div className="sb-batt"/>
+          </div>
+        </div>
+
+        <div className="viewport">
+          <Cur app={app}/>
+        </div>
+
+        {drawer && <Drawer app={app}/>}
+        {attach && <AttachSheet app={app}/>}
+        {toastMsg && <div className="toast">{toastMsg}</div>}
+        <div className="homebar"/>
+      </div>
+    </React.Fragment>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The only files shared with another app: photos the camera writes on the chat screen's behalf. -->
+<paths>
+    <cache-path
+        name="captures"
+        path="captures/" />
+</paths>

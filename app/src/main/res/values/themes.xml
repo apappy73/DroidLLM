@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The UI is Compose-only, so the platform theme just needs to be action-bar-less. -->
+    <style name="Theme.DroidLlm" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

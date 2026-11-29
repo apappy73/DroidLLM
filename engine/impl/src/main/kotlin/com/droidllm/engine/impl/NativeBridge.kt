@@ -1,0 +1,230 @@
+package com.droidllm.engine.impl
+
+// Result codes returned by NativeBridge.generate / generateMultimodal; mirrored from
+// droidllm_jni.cpp. Anything < 0 is a failure.
+internal const val RESULT_END_OF_TEXT = 0
+internal const val RESULT_MAX_TOKENS = 1
+internal const val RESULT_CANCELLED = 2
+internal const val RESULT_ERROR = -1
+internal const val RESULT_CONTEXT_OVERFLOW = -2
+
+// Return values of NativeBridge.loadModel.
+internal const val LOAD_MODEL_NOT_FOUND = -1L
+internal const val LOAD_FAILED_MODEL = -2L
+internal const val LOAD_OUT_OF_MEMORY = -3L
+
+/**
+ * Whether a [NativeEngine.loadModel] return is a failure instead of a session handle.
+ *
+ * The handle is an opaque pointer to the native session, and on a device that tags heap pointers
+ * its top bits are set, so the value is routinely negative and cannot be told apart from an error
+ * code by sign.
+ */
+internal fun isLoadFailure(handle: Long): Boolean =
+    handle == LOAD_MODEL_NOT_FOUND || handle == LOAD_FAILED_MODEL || handle == LOAD_OUT_OF_MEMORY
+
+// Return values of NativeBridge.loadProjector.
+internal const val PROJECTOR_OK = 0
+internal const val PROJECTOR_NOT_FOUND = -1
+internal const val PROJECTOR_FAILED = -2
+
+/**
+ * The JNI surface over the PrismML llama.cpp fork (`droidllm_jni.cpp`) that the engines drive.
+ *
+ * It is a separate interface purely so the engine can be unit-tested on the JVM: [NativeBridge] is
+ * the only thing that loads a native library, so a fake lets the engine's result mapping, stop
+ * handling and stats run as plain JVM tests (`docs/04-engine-api.md` §7).
+ *
+ * Every method mirrors a `extern "C"` entry point 1:1 and returns a status, never throwing across
+ * JNI (`docs/00-architecture.md` §3).
+ */
+internal interface NativeEngine {
+
+    /**
+     * Loads the model from [paths] (one entry, or N shard-ordered entries for a split model) and
+     * returns the opaque session handle, or one of the `LOAD_*` codes ([isLoadFailure]).
+     *
+     * [descriptors] is parallel to [paths] (`docs/00-architecture.md` §3): a non-negative entry is
+     * that location's already-open descriptor and is read directly, while `-1` reads the path. A
+     * content-URI model only reaches the native side this way — its file is not readable by the
+     * app's uid — and a descriptor only works for a single-file model.
+     *
+     * [nThreads]/[nThreadsBatch]/[nGpuLayers] of `0` (or less) ask the native side for its own
+     * defaults.
+     */
+    fun loadModel(
+        paths: Array<String>,
+        descriptors: IntArray,
+        contextLength: Int,
+        nThreads: Int,
+        nThreadsBatch: Int,
+        nGpuLayers: Int,
+    ): Long
+
+    /**
+     * Loads the vision projector for the model behind [handle], leaving the LM in place
+     * (`docs/04-engine-api.md` §1). Returns a `PROJECTOR_*` code.
+     */
+    fun loadProjector(
+        handle: Long,
+        paths: Array<String>,
+        offloadToGpu: Boolean,
+        imageMaxTokens: Int,
+    ): Int
+
+    /** Frees the projector behind [handle]. Safe when none is loaded. */
+    fun unloadProjector(handle: Long)
+
+    /** Releases the model behind [handle]. Safe on a handle of `0`. */
+    fun freeModel(handle: Long)
+
+    /** Requests cancellation of the generation running on [handle]. */
+    fun cancel(handle: Long)
+
+    /**
+     * Runs one full prompt/response cycle, streaming decoded pieces to [sink]. Returns a
+     * `RESULT_*` code.
+     *
+     * [roles] and [contents] are parallel and describe the conversation oldest-first; the native
+     * side renders all of them through [chatTemplate], so the model sees the whole conversation
+     * rather than a single turn (`docs/04-engine-api.md` §1).
+     */
+    fun generate(
+        handle: Long,
+        system: String?,
+        roles: Array<String>,
+        contents: Array<String>,
+        chatTemplate: String?,
+        maxTokens: Int,
+        temperature: Float,
+        topK: Int,
+        topP: Float,
+        minP: Float,
+        repeatPenalty: Float,
+        repeatLastN: Int,
+        presencePenalty: Float,
+        seed: Long,
+        sink: TokenSink,
+    ): Int
+
+    /**
+     * Runs one full multimodal prompt/response cycle (`docs/04-engine-api.md` §2). [roles] and
+     * [contents] describe the conversation as in [generate]; [images] holds one RGBA_8888 buffer
+     * per attached image, sized by [widths]/[heights], and the native side places their markers in
+     * the last turn. Returns a `RESULT_*` code.
+     */
+    fun generateMultimodal(
+        handle: Long,
+        system: String?,
+        roles: Array<String>,
+        contents: Array<String>,
+        chatTemplate: String?,
+        images: Array<ByteArray>,
+        widths: IntArray,
+        heights: IntArray,
+        maxTokens: Int,
+        temperature: Float,
+        topK: Int,
+        topP: Float,
+        minP: Float,
+        repeatPenalty: Float,
+        repeatLastN: Int,
+        presencePenalty: Float,
+        seed: Long,
+        sink: TokenSink,
+    ): Int
+
+    /** Prompt tokens evaluated by the most recent [generate] on [handle]. */
+    fun promptTokens(handle: Long): Int
+
+    /** The human-readable message for the last native failure, for logs. */
+    fun lastError(): String
+}
+
+/**
+ * Receives one decoded piece from the native decode loop. Returning `false` stops generation
+ * (`docs/00-architecture.md` §3).
+ *
+ * The method name and signature are load-bearing: `droidllm_jni.cpp` resolves `onToken` with the
+ * JNI signature `([BI)Z` on the runtime class of the object passed to [NativeEngine.generate], so
+ * the same sink type must be used for every call.
+ */
+internal fun interface TokenSink {
+    fun onToken(bytes: ByteArray, tokenId: Int): Boolean
+}
+
+/**
+ * Production [NativeEngine] over the pinned PrismML fork build. The JVM method names here must match
+ * the `Java_com_droidllm_engine_impl_NativeBridge_*` symbols in `droidllm_jni.cpp`.
+ */
+internal object NativeBridge : NativeEngine {
+
+    init {
+        System.loadLibrary("droidllm_jni")
+    }
+
+    external override fun loadModel(
+        paths: Array<String>,
+        descriptors: IntArray,
+        contextLength: Int,
+        nThreads: Int,
+        nThreadsBatch: Int,
+        nGpuLayers: Int,
+    ): Long
+
+    external override fun loadProjector(
+        handle: Long,
+        paths: Array<String>,
+        offloadToGpu: Boolean,
+        imageMaxTokens: Int,
+    ): Int
+
+    external override fun unloadProjector(handle: Long)
+
+    external override fun freeModel(handle: Long)
+
+    external override fun cancel(handle: Long)
+
+    external override fun generate(
+        handle: Long,
+        system: String?,
+        roles: Array<String>,
+        contents: Array<String>,
+        chatTemplate: String?,
+        maxTokens: Int,
+        temperature: Float,
+        topK: Int,
+        topP: Float,
+        minP: Float,
+        repeatPenalty: Float,
+        repeatLastN: Int,
+        presencePenalty: Float,
+        seed: Long,
+        sink: TokenSink,
+    ): Int
+
+    external override fun generateMultimodal(
+        handle: Long,
+        system: String?,
+        roles: Array<String>,
+        contents: Array<String>,
+        chatTemplate: String?,
+        images: Array<ByteArray>,
+        widths: IntArray,
+        heights: IntArray,
+        maxTokens: Int,
+        temperature: Float,
+        topK: Int,
+        topP: Float,
+        minP: Float,
+        repeatPenalty: Float,
+        repeatLastN: Int,
+        presencePenalty: Float,
+        seed: Long,
+        sink: TokenSink,
+    ): Int
+
+    external override fun promptTokens(handle: Long): Int
+
+    external override fun lastError(): String
+}

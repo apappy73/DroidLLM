@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- :feature:chat contributes only composables; the hosting activity lives in :app (docs/00-architecture.md §2). -->
+<manifest />

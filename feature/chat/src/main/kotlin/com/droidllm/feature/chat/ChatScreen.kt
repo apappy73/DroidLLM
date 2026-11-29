@@ -1,0 +1,1274 @@
+package com.droidllm.feature.chat
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.droidllm.core.model.Conversation
+import com.droidllm.core.model.DeviceProfile
+import com.droidllm.core.model.MessageRole
+import com.droidllm.data.sources.LocalFileSource
+import com.droidllm.data.store.ChatHistoryRepository
+import com.droidllm.data.store.LocalModelRepository
+import com.droidllm.data.store.RuntimeSettingsRepository
+import java.io.File
+
+/** Image-token budgets offered by the vision control; `null` is the projector's own default. */
+private val IMAGE_TOKEN_CHOICES: List<Pair<String, Int?>> = listOf(
+    "Default" to null,
+    "64" to 64,
+    "128" to 128,
+    "256" to 256,
+    "512" to 512,
+    "1024" to 1024,
+)
+
+/**
+ * Builds the one [ChatViewModel] shared by the chat, runtime and context screens
+ * (`docs/00-architecture.md` §2). `:app` calls this once, outside the nav graph, so every destination
+ * sees the same loaded model.
+ */
+@Composable
+fun rememberChatViewModel(
+    repository: LocalModelRepository,
+    history: ChatHistoryRepository,
+    runtime: RuntimeSettingsRepository,
+    localFiles: LocalFileSource,
+    engines: EngineSet,
+    device: () -> DeviceProfile,
+): ChatViewModel {
+    val context = LocalContext.current.applicationContext
+    return viewModel(
+        factory = ChatViewModelFactory(
+            repository = repository,
+            history = history,
+            runtime = runtime,
+            localFiles = localFiles,
+            resolver = context.contentResolver,
+            engines = engines,
+            device = device,
+        ),
+    )
+}
+
+/**
+ * Wires [ChatViewModel] to [ChatScreen] (`docs/06-ux-flows.md` §4). The runtime and context screens are
+ * separate destinations reached from the top bar.
+ */
+@Composable
+fun ChatRoute(
+    viewModel: ChatViewModel,
+    onOpenRuntime: () -> Unit,
+    onOpenContext: () -> Unit,
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+
+    ChatScreen(
+        state = state,
+        onModelSelected = viewModel::onModelSelected,
+        onImportModels = viewModel::importModels,
+        onUnload = viewModel::unload,
+        onUnloadProjector = viewModel::unloadProjector,
+        onImageMaxTokensChange = viewModel::onImageMaxTokensChange,
+        onSystemPromptChange = viewModel::onSystemPromptChange,
+        onInputChange = viewModel::onInputChange,
+        onAttachImages = viewModel::onAttachImages,
+        onRemoveAttachment = viewModel::onRemoveAttachment,
+        onSamplerChange = viewModel::onSamplerChange,
+        onSend = viewModel::send,
+        onStop = viewModel::stop,
+        onRetry = viewModel::retry,
+        onHistoryOpenChange = viewModel::onHistoryOpenChange,
+        onNewConversation = viewModel::newConversation,
+        onSelectConversation = viewModel::selectConversation,
+        onRenameConversation = viewModel::renameConversation,
+        onDeleteConversation = viewModel::deleteConversation,
+        onOpenRuntime = onOpenRuntime,
+        onOpenContext = onOpenContext,
+        onDismissError = viewModel::clearError,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    state: ChatUiState,
+    onModelSelected: (Long) -> Unit,
+    onImportModels: (List<Uri>) -> Unit,
+    onUnload: () -> Unit,
+    onUnloadProjector: () -> Unit,
+    onImageMaxTokensChange: (Int?) -> Unit,
+    onSystemPromptChange: (String) -> Unit,
+    onInputChange: (String) -> Unit,
+    onAttachImages: (List<Uri>) -> Unit,
+    onRemoveAttachment: (Int) -> Unit,
+    onSamplerChange: (SamplerSettings) -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    onRetry: (Int) -> Unit,
+    onHistoryOpenChange: (Boolean) -> Unit,
+    onNewConversation: () -> Unit,
+    onSelectConversation: (Long) -> Unit,
+    onRenameConversation: (Long, String) -> Unit,
+    onDeleteConversation: (Long) -> Unit,
+    onOpenRuntime: () -> Unit,
+    onOpenContext: () -> Unit,
+    onDismissError: () -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var showSampling by remember { mutableStateOf(false) }
+    var showResponseStyle by remember { mutableStateOf(false) }
+    var showInstructions by remember { mutableStateOf(false) }
+    var showImageSettings by remember { mutableStateOf(false) }
+
+    // The composer's image sources: gallery, camera, and whatever image is on the clipboard.
+    val pickImages = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { uris -> onAttachImages(uris) }
+    var pendingCapture by remember { mutableStateOf<Uri?>(null) }
+    val capturePhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { saved -> pendingCapture?.takeIf { saved }?.let { onAttachImages(listOf(it)) } }
+    val importModels = rememberLauncherForActivityResult(ImportDocuments()) { uris ->
+        onImportModels(uris)
+    }
+
+    // One source of truth for the drawer: the ViewModel asks for it open or closed.
+    LaunchedEffect(state.historyOpen) {
+        if (state.historyOpen) drawerState.open() else drawerState.close()
+    }
+    LaunchedEffect(drawerState.isClosed) {
+        if (drawerState.isClosed) onHistoryOpenChange(false)
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            HistoryDrawer(
+                conversations = state.conversations,
+                currentId = state.conversationId,
+                state = state,
+                onNewConversation = onNewConversation,
+                onSelectConversation = onSelectConversation,
+                onRenameConversation = onRenameConversation,
+                onDeleteConversation = onDeleteConversation,
+                onImportModels = { importModels.launch(arrayOf("*/*")) },
+                onOpenRuntime = {
+                    onHistoryOpenChange(false)
+                    onOpenRuntime()
+                },
+                onOpenContext = {
+                    onHistoryOpenChange(false)
+                    onOpenContext()
+                },
+                onOpenSampling = {
+                    onHistoryOpenChange(false)
+                    showSampling = true
+                },
+                onOpenResponseStyle = {
+                    onHistoryOpenChange(false)
+                    showResponseStyle = true
+                },
+                onOpenInstructions = {
+                    onHistoryOpenChange(false)
+                    showInstructions = true
+                },
+                onOpenImageSettings = {
+                    onHistoryOpenChange(false)
+                    showImageSettings = true
+                },
+                onUnload = onUnload,
+            )
+        },
+    ) {
+        Scaffold(
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .imePadding()
+                    .padding(horizontal = 12.dp),
+            ) {
+                ChatHeader(
+                    state = state,
+                    onOpenMenu = { onHistoryOpenChange(true) },
+                    onModelSelected = onModelSelected,
+                    onOpenContext = onOpenContext,
+                )
+
+                if (state.loading) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Text("  Loading model…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                state.error?.let { message ->
+                    Banner(text = message, isError = true, action = "Dismiss", onAction = onDismissError)
+                }
+                state.warnings.forEach { code ->
+                    Banner(text = warningMessage(code), isError = false, action = null, onAction = {})
+                }
+
+                MessageList(
+                    messages = state.messages,
+                    canRetry = state.loaded && !state.generating,
+                    onRetry = onRetry,
+                    onCopy = { clipboard.setText(AnnotatedString(it)) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 4.dp),
+                )
+
+                AttachmentRow(attachments = state.attachments, onRemove = onRemoveAttachment)
+
+                Composer(
+                    state = state,
+                    onInputChange = onInputChange,
+                    onPickImage = {
+                        pickImages.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onCameraClick = {
+                        val uri = runCatching { newCaptureUri(context) }.getOrNull()
+                        if (uri != null) {
+                            pendingCapture = uri
+                            capturePhoto.launch(uri)
+                        }
+                    },
+                    onPasteClick = {
+                        clipboardImageUri(context)?.let { onAttachImages(listOf(it)) }
+                    },
+                    onSend = onSend,
+                    onStop = onStop,
+                )
+            }
+        }
+    }
+
+    if (showSampling) {
+        SamplingDialog(
+            sampler = state.sampler,
+            onChange = onSamplerChange,
+            onDismiss = { showSampling = false },
+        )
+    }
+    if (showResponseStyle) {
+        ResponseStyleDialog(
+            state = state,
+            onSelect = onSystemPromptChange,
+            onDismiss = { showResponseStyle = false },
+        )
+    }
+    if (showInstructions) {
+        InstructionsDialog(
+            value = state.systemPrompt,
+            onChange = onSystemPromptChange,
+            onDismiss = { showInstructions = false },
+        )
+    }
+    if (showImageSettings) {
+        ImageSettingsDialog(
+            state = state,
+            onUnloadProjector = onUnloadProjector,
+            onImageMaxTokensChange = onImageMaxTokensChange,
+            onDismiss = { showImageSettings = false },
+        )
+    }
+}
+
+@Composable
+private fun ChatHeader(
+    state: ChatUiState,
+    onOpenMenu: () -> Unit,
+    onModelSelected: (Long) -> Unit,
+    onOpenContext: () -> Unit,
+) {
+    val contextFraction = if (state.contextLength > 0) {
+        (state.contextUsed.toFloat() / state.contextLength).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            IconButton(onClick = onOpenMenu, modifier = Modifier.size(44.dp)) {
+                Text("☰", style = MaterialTheme.typography.titleMedium)
+            }
+            ModelPicker(
+                state = state,
+                onModelSelected = onModelSelected,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onOpenContext,
+                modifier = Modifier.widthIn(min = 48.dp),
+            ) {
+                Text(
+                    text = if (state.contextLength > 0) {
+                        "${(contextFraction * 100).toInt()}%"
+                    } else {
+                        "CTX"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (state.loaded) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Text(
+            text = state.stats ?: when {
+                state.loading -> "Preparing your model…"
+                state.loaded -> "On-device · ${state.contextLength} token context"
+                else -> "On-device · choose a model to begin"
+            },
+            modifier = Modifier.padding(start = 58.dp, bottom = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    }
+}
+
+@Composable
+private fun ModelPicker(
+    state: ChatUiState,
+    onModelSelected: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Surface(
+            onClick = { expanded = true },
+            modifier = modifier.height(40.dp),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+            ),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = if (state.loaded) "●" else "○",
+                    color = if (state.loaded) Color(0xFF6EE7B7)
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Text(
+                    text = state.selectedModel?.displayName ?: "Choose a model",
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Text("⌄", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (state.models.isEmpty()) {
+                DropdownMenuItem(text = { Text("No models in the library") }, onClick = {}, enabled = false)
+            }
+            state.models.forEach { model ->
+                DropdownMenuItem(
+                    text = { Text(model.displayName) },
+                    onClick = {
+                        expanded = false
+                        onModelSelected(model.id)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** The saved chats, with new/select/rename/delete (`docs/06-ux-flows.md` §4). */
+@Composable
+private fun HistoryDrawer(
+    conversations: List<Conversation>,
+    currentId: Long?,
+    state: ChatUiState,
+    onNewConversation: () -> Unit,
+    onSelectConversation: (Long) -> Unit,
+    onRenameConversation: (Long, String) -> Unit,
+    onDeleteConversation: (Long) -> Unit,
+    onImportModels: () -> Unit,
+    onOpenRuntime: () -> Unit,
+    onOpenContext: () -> Unit,
+    onOpenSampling: () -> Unit,
+    onOpenResponseStyle: () -> Unit,
+    onOpenInstructions: () -> Unit,
+    onOpenImageSettings: () -> Unit,
+    onUnload: () -> Unit,
+) {
+    var renaming by remember { mutableStateOf<Conversation?>(null) }
+    var deleting by remember { mutableStateOf<Conversation?>(null) }
+
+    ModalDrawerSheet {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 20.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    modifier = Modifier.size(42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("D", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Column {
+                    Text("DroidLLM", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "On-device inference",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Button(
+                onClick = onNewConversation,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text("+   New chat")
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                item {
+                    DrawerSectionLabel("Recent")
+                    if (conversations.isEmpty()) {
+                        Text(
+                            text = "Your saved chats will appear here.",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                items(conversations, key = { it.id }) { conversation ->
+                    var menuExpanded by remember(conversation.id) { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = { onSelectConversation(conversation.id) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = conversation.title.ifBlank { "Untitled chat" },
+                                modifier = Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (conversation.id == currentId) {
+                                    FontWeight.SemiBold
+                                } else {
+                                    FontWeight.Normal
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box {
+                            TextButton(onClick = { menuExpanded = true }) { Text("⋮") }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Rename") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        renaming = conversation
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        deleting = conversation
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    DrawerSectionLabel("Options")
+                    DrawerAction("Model repository", "Import a local model", onImportModels)
+                    DrawerAction(
+                        "Response style",
+                        state.persona?.name ?: "Choose how replies should sound",
+                        onOpenResponseStyle,
+                    )
+                    DrawerAction(
+                        "Extra instructions",
+                        "Optional guidance for this chat",
+                        onOpenInstructions,
+                    )
+                    DrawerAction(
+                        "Response controls",
+                        "Adjust how varied answers are",
+                        onOpenSampling,
+                    )
+                    if (state.isVisionModel && state.loaded) {
+                        DrawerAction(
+                            "Image settings",
+                            "Photo detail and memory",
+                            onOpenImageSettings,
+                        )
+                    }
+                    DrawerAction(
+                        "Runtime settings",
+                        "Threads and context size",
+                        onOpenRuntime,
+                    )
+                    DrawerAction(
+                        "Context usage",
+                        "See space used by this chat",
+                        onOpenContext,
+                    )
+                    if (state.loaded) DrawerAction("Unload model", null, onUnload)
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
+        }
+    }
+
+    renaming?.let { conversation ->
+        RenameDialog(
+            initial = conversation.title,
+            onDismiss = { renaming = null },
+            onConfirm = { title ->
+                onRenameConversation(conversation.id, title)
+                renaming = null
+            },
+        )
+    }
+    deleting?.let { conversation ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete chat?") },
+            text = { Text("\"${conversation.title.ifBlank { "Untitled chat" }}\" and its messages will be removed.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteConversation(conversation.id)
+                    deleting = null
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun DrawerSectionLabel(label: String) {
+    Text(
+        text = label.uppercase(),
+        modifier = Modifier.padding(start = 12.dp, top = 18.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun DrawerAction(label: String, detail: String?, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            if (detail != null) {
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameDialog(initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var title by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename chat") },
+        text = {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                singleLine = true,
+                label = { Text("Title") },
+            )
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(title) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun Banner(text: String, isError: Boolean, action: String?, onAction: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = androidx.compose.material3.CardDefaults.cardColors(
+            containerColor = if (isError) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            },
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = text,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (action != null) {
+                TextButton(onClick = onAction) { Text(action) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageList(
+    messages: List<ChatMessage>,
+    canRetry: Boolean,
+    onRetry: (Int) -> Unit,
+    onCopy: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val listState = rememberLazyListState()
+    val lastMessage = messages.lastOrNull()
+    // A bottom anchor keeps the growing last bubble's newest lines visible during streaming.
+    LaunchedEffect(messages.size, lastMessage?.id, lastMessage?.text?.length) {
+        if (messages.isNotEmpty()) listState.scrollToItem(messages.size)
+    }
+    LazyColumn(
+        modifier = modifier,
+        state = listState,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        itemsIndexed(messages) { index, message ->
+            MessageBubble(
+                message = message,
+                canRetry = canRetry && message.role == MessageRole.ASSISTANT,
+                onRetry = { onRetry(index) },
+                onCopy = onCopy,
+            )
+        }
+        item(key = "chat-bottom-anchor") {
+            Spacer(modifier = Modifier.height(1.dp))
+        }
+    }
+}
+
+@Composable
+private fun MessageBubble(
+    message: ChatMessage,
+    canRetry: Boolean,
+    onRetry: () -> Unit,
+    onCopy: (String) -> Unit,
+) {
+    val isUser = message.role == MessageRole.USER
+    val visibleText = remember(message.text, isUser) {
+        if (isUser) SplitAssistantText(reasoning = "", answer = message.text)
+        else splitAssistantText(message.text)
+    }
+    var showReasoning by remember(message.id) { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+    ) {
+        if (!isUser) {
+            Surface(
+                modifier = Modifier
+                    .padding(end = 8.dp, bottom = 4.dp)
+                    .size(28.dp),
+                shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.primary,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        "LM",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(if (isUser) 0.86f else 0.91f)
+                .widthIn(max = 520.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+        ) {
+            if (!isUser && visibleText.reasoning.isNotBlank()) {
+                ThinkingSection(
+                    text = visibleText.reasoning,
+                    expanded = showReasoning,
+                    onToggle = { showReasoning = !showReasoning },
+                )
+            }
+
+            if (isUser || visibleText.answer.isNotBlank() || message.text.isBlank()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(
+                        topStart = 18.dp,
+                        topEnd = 18.dp,
+                        bottomEnd = if (isUser) 5.dp else 18.dp,
+                        bottomStart = if (isUser) 18.dp else 5.dp,
+                    ),
+                    colors = androidx.compose.material3.CardDefaults.cardColors(
+                        containerColor = if (isUser) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                    ),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+                        if (message.attachments.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.padding(bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                message.attachments.forEach { attachment ->
+                                    Image(
+                                        bitmap = attachment.preview.asImageBitmap(),
+                                        contentDescription = "Attached image",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(RoundedCornerShape(8.dp)),
+                                    )
+                                }
+                            }
+                        }
+                        if (visibleText.answer.isNotBlank()) {
+                            MarkdownMessageText(
+                                text = visibleText.answer,
+                                onCopy = onCopy,
+                            )
+                        } else if (!isUser) {
+                            Text("…", style = MaterialTheme.typography.bodyLarge)
+                        }
+                        if (!isUser && (visibleText.answer.isNotBlank() || canRetry)) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(top = 8.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            )
+                            Row(
+                                modifier = Modifier.padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TextButton(
+                                    onClick = { onCopy(visibleText.answer) },
+                                    enabled = visibleText.answer.isNotBlank(),
+                                ) { Text("Copy") }
+                                if (canRetry) TextButton(onClick = onRetry) { Text("Retry") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingSection(
+    text: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        TextButton(
+            onClick = onToggle,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                horizontal = 8.dp,
+                vertical = 2.dp,
+            ),
+        ) {
+            Text(
+                if (expanded) "Hide reasoning" else "Reasoning hidden · Show",
+                modifier = Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (expanded) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(
+                    text = text,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageSettingsDialog(
+    state: ChatUiState,
+    onUnloadProjector: () -> Unit,
+    onImageMaxTokensChange: (Int?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Image settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Choose how much detail to use for photos. Higher detail uses more memory.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Box {
+                    OutlinedButton(onClick = { expanded = true }) {
+                        Text("Photo detail: ${state.imageMaxTokens ?: "Default"}")
+                    }
+                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        IMAGE_TOKEN_CHOICES.forEach { (label, value) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    expanded = false
+                                    onImageMaxTokensChange(value)
+                                },
+                            )
+                        }
+                    }
+                }
+                Text(
+                    if (state.projectorLoaded) {
+                        "Image processor is using memory while loaded."
+                    } else {
+                        "Image processor will load the next time you attach a photo."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Row {
+                if (state.projectorLoaded) {
+                    TextButton(onClick = onUnloadProjector) { Text("Free memory") }
+                }
+                TextButton(onClick = onDismiss) { Text("Done") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun SamplingDialog(
+    sampler: SamplerSettings,
+    onChange: (SamplerSettings) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Response controls") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(300.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    "These controls change how varied answers are. The defaults work well for most chats.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(12.dp))
+                LabeledSlider("Variety", sampler.temperature, 0f..2f) {
+                    onChange(sampler.copy(temperature = it))
+                }
+                LabeledSlider("Focus", sampler.topP, 0f..1f) {
+                    onChange(sampler.copy(topP = it))
+                }
+                LabeledSlider("Repeat control", sampler.repeatPenalty, 1f..2f) {
+                    onChange(sampler.copy(repeatPenalty = it))
+                }
+                LabeledSlider("Top-K", sampler.topK.toFloat(), 1f..100f) {
+                    onChange(sampler.copy(topK = it.toInt()))
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+@Composable
+private fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "$label: %.2f".format(value),
+            modifier = Modifier.width(140.dp),
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Slider(value = value, onValueChange = onChange, valueRange = range)
+    }
+}
+
+@Composable
+private fun AttachmentRow(attachments: List<ChatAttachment>, onRemove: (Int) -> Unit) {
+    if (attachments.isEmpty()) return
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        attachments.forEachIndexed { index, attachment ->
+            Box {
+                Image(
+                    bitmap = attachment.preview.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(6.dp)),
+                )
+                TextButton(
+                    onClick = { onRemove(index) },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(20.dp),
+                ) {
+                    Text("×", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Composer(
+    state: ChatUiState,
+    onInputChange: (String) -> Unit,
+    onPickImage: () -> Unit,
+    onCameraClick: () -> Unit,
+    onPasteClick: () -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+) {
+    var attachMenu by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 6.dp),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.68f),
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+            ),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Box {
+                    IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(42.dp)) {
+                        Text("+", style = MaterialTheme.typography.headlineSmall)
+                    }
+                    DropdownMenu(
+                        expanded = attachMenu,
+                        onDismissRequest = { attachMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Choose a photo") },
+                            enabled = state.isVisionModel && state.loaded,
+                            onClick = {
+                                attachMenu = false
+                                onPickImage()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Take a photo") },
+                            enabled = state.isVisionModel && state.loaded,
+                            onClick = {
+                                attachMenu = false
+                                onCameraClick()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Paste image") },
+                            enabled = state.isVisionModel && state.loaded,
+                            onClick = {
+                                attachMenu = false
+                                onPasteClick()
+                            },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = state.input,
+                    onValueChange = onInputChange,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Ask anything…") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    shape = RoundedCornerShape(16.dp),
+                )
+                IconButton(
+                    onClick = onPickImage,
+                    enabled = state.isVisionModel && state.loaded,
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Text("▧", style = MaterialTheme.typography.titleLarge)
+                }
+                if (state.generating) {
+                    Button(
+                        onClick = onStop,
+                        modifier = Modifier.size(42.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("■") }
+                } else {
+                    Button(
+                        onClick = onSend,
+                        enabled = state.canSend,
+                        modifier = Modifier.size(42.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("↑", style = MaterialTheme.typography.titleLarge) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResponseStyleDialog(
+    state: ChatUiState,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Response style") },
+        text = {
+            Column {
+                Text(
+                    "Choose the kind of answer you prefer. This setting applies to this chat.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+                PERSONAS.forEach { style ->
+                    TextButton(
+                        onClick = {
+                            onSelect(style.prompt)
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = style.name,
+                            modifier = Modifier.fillMaxWidth(),
+                            fontWeight = if (state.systemPrompt == style.prompt) {
+                                FontWeight.SemiBold
+                            } else {
+                                FontWeight.Normal
+                            },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun InstructionsDialog(
+    value: String,
+    onChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Extra instructions") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Optional guidance the model follows in this chat. For example: “Use short answers” or “Reply in Spanish.”",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = onChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Add instructions…") },
+                    minLines = 3,
+                    maxLines = 5,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
+}
+
+/** A fresh FileProvider URI for the camera to write into (`AndroidManifest.xml`, `res/xml/file_paths.xml`). */
+private fun newCaptureUri(context: Context): Uri {
+    val directory = File(context.cacheDir, "captures").apply { mkdirs() }
+    val file = File(directory, "capture-${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+}
+
+/** The image on the clipboard, if there is one; `null` when the clip holds anything else. */
+private fun clipboardImageUri(context: Context): Uri? {
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return null
+    val clip = clipboard.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    return clip.getItemAt(0).uri
+}
+
+/** Warning copy (`docs/06-ux-flows.md` §5). */
+private fun warningMessage(code: String): String = when (code) {
+    "W_UNKNOWN_QUANT" -> "Unrecognized quantization; it may not load."
+    else -> code
+}
+
+/**
+ * `OpenMultipleDocuments` plus the persistable flag: the library keeps the picked `content://` URI
+ * rather than copying the file (`docs/03-sources-and-store.md` §4), so read access has to outlive the
+ * process.
+ */
+private class ImportDocuments : ActivityResultContracts.OpenMultipleDocuments() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).addFlags(
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        )
+}

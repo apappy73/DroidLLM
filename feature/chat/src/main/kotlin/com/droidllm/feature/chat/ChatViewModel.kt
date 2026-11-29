@@ -1,0 +1,570 @@
+package com.droidllm.feature.chat
+
+import android.content.ContentResolver
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.droidllm.core.model.ConversationMessage
+import com.droidllm.core.model.DeviceProfile
+import com.droidllm.core.model.EnginePlan
+import com.droidllm.core.model.FileRole
+import com.droidllm.core.model.GgufInfo
+import com.droidllm.core.model.LocalModel
+import com.droidllm.core.model.MessageRole
+import com.droidllm.core.model.ModelRouter
+import com.droidllm.core.model.RouteRequest
+import com.droidllm.core.model.RuntimeSettings
+import com.droidllm.data.sources.LocalFileSource
+import com.droidllm.data.store.ChatHistoryRepository
+import com.droidllm.data.store.LocalModelRepository
+import com.droidllm.data.store.RuntimeSettingsRepository
+import com.droidllm.engine.api.ChatTurn
+import com.droidllm.engine.api.EngineError
+import com.droidllm.engine.api.EngineException
+import com.droidllm.engine.api.GenerateEvent
+import com.droidllm.engine.api.InferenceEngine
+import com.droidllm.engine.api.LoadParams
+import com.droidllm.engine.api.LoadedModel
+import com.droidllm.engine.api.Prompt
+import com.droidllm.engine.api.SamplingParams
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * The two engine implementations behind the one contract the UI never branches on
+ * (`docs/04-engine-api.md` §1): the router's plan picks which one runs.
+ */
+class EngineSet(
+    val text: InferenceEngine,
+    val vision: InferenceEngine,
+) {
+    fun forPlan(plan: EnginePlan): InferenceEngine =
+        if (plan is EnginePlan.Vision) vision else text
+}
+
+/** Longest generated title taken from a first message before it is cut with an ellipsis. */
+private const val TITLE_MAX_LENGTH = 40
+
+/**
+ * Drives one chat (`docs/06-ux-flows.md` §4): pick a library model, route it, load it on the right
+ * engine, stream a reply, and expose the vision/sampler controls.
+ *
+ * The conversation is multi-turn: every send resends the whole transcript to the engine, which
+ * renders it through the model's chat template, so earlier turns shape the reply
+ * (`docs/04-engine-api.md` §1). The transcript is mirrored into [ChatHistoryRepository], so a chat
+ * survives process death and can be reopened from the history drawer.
+ *
+ * The UI stays engine-agnostic: [route] decides text vs vision and [EngineSet] hands back the engine
+ * that can execute the plan.
+ */
+class ChatViewModel(
+    private val repository: LocalModelRepository,
+    private val history: ChatHistoryRepository,
+    private val runtime: RuntimeSettingsRepository,
+    private val localFiles: LocalFileSource,
+    private val resolver: ContentResolver,
+    private val engines: EngineSet,
+    /** Read per load so the router sees the device's RAM as it is now, not as it was at startup. */
+    private val device: () -> DeviceProfile,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(ChatUiState())
+    val state: StateFlow<ChatUiState> = _state.asStateFlow()
+
+    private var loadedModel: LoadedModel? = null
+    private var activeEngine: InferenceEngine? = null
+    private var generateJob: Job? = null
+
+    /** Whether the newest saved chat has been reopened; only the first load should do it. */
+    private var reopened = false
+
+    init {
+        viewModelScope.launch {
+            repository.observeAll()
+                // Projector rows are managed through their LM's pairing, never chatted with directly.
+                .map { models -> models.filter { it.projectorType == null } }
+                .collect { models ->
+                    _state.update { current ->
+                        val stillSelected = models.any { it.id == current.selectedModelId }
+                        current.copy(
+                            models = models,
+                            selectedModelId = if (stillSelected) current.selectedModelId else null,
+                        )
+                    }
+                }
+        }
+        viewModelScope.launch {
+            history.observeConversations().collect { conversations ->
+                _state.update { it.copy(conversations = conversations) }
+                // Reopen the chat the user was last in, once, so a restart resumes where it left off.
+                if (!reopened && conversations.isNotEmpty() && _state.value.conversationId == null) {
+                    reopened = true
+                    selectConversation(conversations.first().id)
+                }
+            }
+        }
+        viewModelScope.launch {
+            runtime.observe().collect { settings -> _state.update { it.copy(runtime = settings) } }
+        }
+    }
+
+    // --- model lifecycle -------------------------------------------------------------------------
+
+    fun onModelSelected(id: Long) {
+        if (_state.value.selectedModelId == id) return
+        _state.update { it.copy(selectedModelId = id) }
+        val conversationId = _state.value.conversationId
+        if (conversationId != null) viewModelScope.launch { history.setModel(conversationId, id) }
+        loadSelected()
+    }
+
+    /** Loads (or reloads) the selected model on the engine its plan routes to. */
+    fun loadSelected() {
+        val modelId = _state.value.selectedModelId ?: return
+        viewModelScope.launch {
+            unloadInternal()
+            _state.update { it.copy(loading = true, error = null, warnings = emptyList()) }
+
+            val model = repository.findById(modelId)
+            if (model == null) {
+                _state.update { it.copy(loading = false, error = "This model is no longer in the library.") }
+                return@launch
+            }
+
+            val plan = runCatching { route(model) }.getOrElse { failure ->
+                _state.update { it.copy(loading = false, error = "Couldn't read the model header: ${failure.message}") }
+                return@launch
+            }
+            val contextLength = when (plan) {
+                is EnginePlan.Unsupported -> {
+                    _state.update { it.copy(loading = false, error = plan.error.message) }
+                    return@launch
+                }
+                is EnginePlan.Text -> plan.contextLength
+                is EnginePlan.Vision -> plan.contextLength
+            }
+
+            val engine = engines.forPlan(plan)
+            // The runtime knobs are load-time settings; a requested context length never exceeds
+            // what the router already judged this device can hold (docs/04-engine-api.md §5).
+            val runtime = _state.value.runtime
+            val effectiveContext = runtime.contextLength?.coerceAtMost(contextLength) ?: contextLength
+            try {
+                val loaded = engine.load(
+                    plan = plan,
+                    params = LoadParams(
+                        contextLength = effectiveContext,
+                        nThreads = runtime.nThreads,
+                        imageMaxTokens = _state.value.imageMaxTokens,
+                    ),
+                )
+                loadedModel = loaded
+                activeEngine = engine
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        loaded = true,
+                        isVisionModel = plan is EnginePlan.Vision,
+                        projectorLoaded = loaded.session.isProjectorLoaded,
+                        warnings = plan.warnings.map { warning -> warning.code },
+                        contextLength = effectiveContext,
+                    )
+                }
+            } catch (e: EngineException) {
+                _state.update { it.copy(loading = false, error = e.error.userMessage()) }
+            }
+        }
+    }
+
+    fun unload() {
+        viewModelScope.launch { unloadInternal() }
+    }
+
+    /** Frees the vision encoder while the LM stays resident (`docs/00-architecture.md` §4). */
+    fun unloadProjector() {
+        val engine = activeEngine ?: return
+        val loaded = loadedModel ?: return
+        viewModelScope.launch {
+            engine.unloadProjector(loaded.session)
+            _state.update { it.copy(projectorLoaded = loaded.session.isProjectorLoaded) }
+        }
+    }
+
+    private suspend fun unloadInternal() {
+        generateJob?.cancel()
+        generateJob = null
+        val engine = activeEngine
+        val loaded = loadedModel
+        loadedModel = null
+        activeEngine = null
+        if (engine != null && loaded != null) {
+            runCatching { engine.unload(loaded.session) }
+        }
+        _state.update {
+            it.copy(
+                loaded = false,
+                isVisionModel = false,
+                projectorLoaded = false,
+                generating = false,
+                contextLength = 0,
+            )
+        }
+    }
+
+    // --- controls --------------------------------------------------------------------------------
+
+    fun onSystemPromptChange(value: String) {
+        _state.update { it.copy(systemPrompt = value) }
+        // The persona belongs to the chat, so an edit is remembered with it.
+        val conversationId = _state.value.conversationId
+        if (conversationId != null) {
+            viewModelScope.launch { history.setSystemPrompt(conversationId, value) }
+        }
+    }
+
+    fun onInputChange(value: String) = _state.update { it.copy(input = value) }
+
+    fun onSamplerChange(value: SamplerSettings) = _state.update { it.copy(sampler = value) }
+
+    /**
+     * Persists the runtime knobs. They are load-time settings, so a loaded model is reloaded to pick
+     * them up (`docs/04-engine-api.md` §3); the state is updated first so the screen reacts at once.
+     */
+    fun applyRuntimeSettings(value: RuntimeSettings) {
+        _state.update { it.copy(runtime = value) }
+        viewModelScope.launch {
+            runtime.save(value)
+            if (_state.value.loaded) loadSelected()
+        }
+    }
+
+    /**
+     * mtmd fixes the image-token budget when the projector is initialised, so a change while a model
+     * is loaded is applied by reloading it (`docs/04-engine-api.md` §3).
+     */
+    fun onImageMaxTokensChange(value: Int?) {
+        if (_state.value.imageMaxTokens == value) return
+        _state.update { it.copy(imageMaxTokens = value) }
+        if (_state.value.loaded && _state.value.isVisionModel) loadSelected()
+    }
+
+    fun onAttachImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val attachments = uris.mapNotNull { uri ->
+                runCatching { ImagePreparer.prepare(resolver, uri) }.getOrNull()
+            }
+            if (attachments.size < uris.size) {
+                _state.update { it.copy(error = "One or more images couldn't be read.") }
+            }
+            _state.update { it.copy(attachments = it.attachments + attachments) }
+        }
+    }
+
+    fun onRemoveAttachment(index: Int) =
+        _state.update { it.copy(attachments = it.attachments.filterIndexed { i, _ -> i != index }) }
+
+    fun clearError() = _state.update { it.copy(error = null) }
+
+    /**
+     * Imports picked `.gguf` files into the library (`docs/06-ux-flows.md` §3). The library keeps the
+     * `content://` URI rather than copying the file, so read access is persisted first; the model list
+     * then refreshes through [LocalModelRepository.observeAll].
+     */
+    fun importModels(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            uris.forEach { uri ->
+                runCatching {
+                    resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            runCatching { localFiles.importAll(uris) }
+                .onFailure { failure ->
+                    _state.update { it.copy(error = "Import failed: ${failure.message}") }
+                }
+        }
+    }
+
+    // --- history ---------------------------------------------------------------------------------
+
+    fun onHistoryOpenChange(open: Boolean) = _state.update { it.copy(historyOpen = open) }
+
+    /** Starts an empty chat; the row is written on the first send, so abandoned chats leave no trace. */
+    fun newConversation() = _state.update {
+        it.copy(
+            conversationId = null,
+            messages = emptyList(),
+            input = "",
+            attachments = emptyList(),
+            stats = null,
+            error = null,
+            historyOpen = false,
+        )
+    }
+
+    /** Reopens a saved chat: its transcript, its persona and the model it was last sent with. */
+    fun selectConversation(id: Long) {
+        viewModelScope.launch {
+            val conversation = history.findConversation(id) ?: return@launch
+            val messages = history.messages(id).map(ConversationMessage::toChatMessage)
+            _state.update {
+                it.copy(
+                    conversationId = id,
+                    messages = messages,
+                    systemPrompt = conversation.systemPrompt,
+                    input = "",
+                    attachments = emptyList(),
+                    stats = null,
+                    error = null,
+                    historyOpen = false,
+                )
+            }
+            conversation.modelId?.let { modelId ->
+                if (_state.value.selectedModelId != modelId && _state.value.models.any { it.id == modelId }) {
+                    onModelSelected(modelId)
+                }
+            }
+        }
+    }
+
+    fun renameConversation(id: Long, title: String) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch { history.rename(id, trimmed) }
+    }
+
+    fun deleteConversation(id: Long) {
+        viewModelScope.launch {
+            history.delete(id)
+            if (_state.value.conversationId == id) newConversation()
+        }
+    }
+
+    // --- generation ------------------------------------------------------------------------------
+
+    fun send() {
+        val snapshot = _state.value
+        val loaded = loadedModel
+        val engine = activeEngine
+        if (!snapshot.canSend || loaded == null || engine == null) return
+
+        val text = snapshot.input.trim()
+        val attachments = snapshot.attachments
+
+        viewModelScope.launch {
+            val conversationId = conversationIdFor(text)
+            // Persist before the state update so every rendered turn carries its row id, which is
+            // what Retry trims and what the streamed reply is written back to.
+            val userId = history.appendMessage(conversationId, MessageRole.USER, text)
+            val assistantId = history.appendMessage(conversationId, MessageRole.ASSISTANT, "")
+
+            val turn = ChatMessage(MessageRole.USER, text, attachments, userId)
+            val reply = ChatMessage(MessageRole.ASSISTANT, "", id = assistantId)
+            val messages = snapshot.messages + turn + reply
+
+            _state.update {
+                it.copy(
+                    conversationId = conversationId,
+                    messages = messages,
+                    input = "",
+                    attachments = emptyList(),
+                    generating = true,
+                    stats = null,
+                    error = null,
+                )
+            }
+
+            stream(engine, loaded, messages, reply.id)
+        }
+    }
+
+    /**
+     * Regenerates the reply at [index] (`docs/06-ux-flows.md` §4): the stored turn and everything
+     * after it are dropped, so a retry of an earlier reply discards the later exchange too.
+     */
+    fun retry(index: Int) {
+        val snapshot = _state.value
+        val loaded = loadedModel
+        val engine = activeEngine
+        if (snapshot.generating || loaded == null || engine == null) return
+        val message = snapshot.messages.getOrNull(index) ?: return
+        if (message.role != MessageRole.ASSISTANT) return
+        val conversationId = snapshot.conversationId ?: return
+
+        viewModelScope.launch {
+            history.deleteMessagesFrom(conversationId, message.id)
+            val assistantId = history.appendMessage(conversationId, MessageRole.ASSISTANT, "")
+            val reply = ChatMessage(MessageRole.ASSISTANT, "", id = assistantId)
+            val messages = snapshot.messages.take(index) + reply
+
+            _state.update {
+                it.copy(messages = messages, generating = true, stats = null, error = null)
+            }
+
+            stream(engine, loaded, messages, reply.id)
+        }
+    }
+
+    fun stop() {
+        loadedModel?.session?.cancel()
+    }
+
+    /**
+     * Streams a reply into the trailing assistant turn. [messages] already ends with that empty
+     * turn; everything before it is the conversation handed to the engine, oldest turn first.
+     */
+    private fun stream(
+        engine: InferenceEngine,
+        loaded: LoadedModel,
+        messages: List<ChatMessage>,
+        assistantId: Long,
+    ) {
+        val assistantIndex = messages.lastIndex
+        val prompt = Prompt(
+            turns = messages.dropLast(1).map { it.toChatTurn() },
+            system = _state.value.systemPrompt.ifBlank { null },
+        )
+        val sampler = _state.value.sampler
+        val params = SamplingParams(
+            temperature = sampler.temperature,
+            topK = sampler.topK,
+            topP = sampler.topP,
+            repeatPenalty = sampler.repeatPenalty,
+        )
+
+        generateJob = viewModelScope.launch {
+            engine.generate(loaded.session, prompt, params).collect { event ->
+                when (event) {
+                    is GenerateEvent.Token -> appendToAssistant(assistantIndex, event.text)
+                    is GenerateEvent.Stats -> _state.update {
+                        it.copy(
+                            stats = "%.1f tok/s · %d out · %d prompt"
+                                .format(event.tokensPerSec, event.generatedTokens, event.promptTokens),
+                            contextUsed = event.promptTokens + event.generatedTokens,
+                            lastGeneratedTokens = event.generatedTokens,
+                            tokensPerSec = event.tokensPerSec,
+                        )
+                    }
+                    is GenerateEvent.Finished -> {
+                        _state.update {
+                            it.copy(generating = false, projectorLoaded = loaded.session.isProjectorLoaded)
+                        }
+                        saveAssistant(assistantId, assistantIndex)
+                    }
+                    is GenerateEvent.Failed -> {
+                        _state.update { it.copy(generating = false, error = event.error.userMessage()) }
+                        // Whatever was streamed before the failure is kept rather than lost.
+                        saveAssistant(assistantId, assistantIndex)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun appendToAssistant(index: Int, text: String) {
+        _state.update { current ->
+            val messages = current.messages.toMutableList()
+            val message = messages.getOrNull(index) ?: return@update current
+            messages[index] = message.copy(text = message.text + text)
+            current.copy(messages = messages)
+        }
+    }
+
+    /** Writes a finished reply back to the store; it was inserted empty when the turn began. */
+    private suspend fun saveAssistant(id: Long, index: Int) {
+        val text = _state.value.messages.getOrNull(index)?.text ?: return
+        if (id != 0L) history.updateMessage(id, text)
+    }
+
+    /** The chat to write to, creating it (and titling it from [firstMessage]) on the first send. */
+    private suspend fun conversationIdFor(firstMessage: String): Long {
+        _state.value.conversationId?.let { return it }
+        return history.create(
+            title = titleFor(firstMessage),
+            modelId = _state.value.selectedModelId,
+            systemPrompt = _state.value.systemPrompt,
+        )
+    }
+
+    // --- routing ---------------------------------------------------------------------------------
+
+    /**
+     * Builds the router's request from the stored model (`docs/02-router.md` §1). Only the quant
+     * histogram is persisted, so the header is re-parsed here for the authoritative architecture,
+     * context length and `clip.*` facts.
+     */
+    private suspend fun route(model: LocalModel): EnginePlan {
+        val lmInfo = parseInfo(model.files.firstOrNull { it.role != FileRole.PROJECTOR }?.localPath)
+        val projector = model.projectorModelId?.let { repository.findById(it) }
+        val projectorInfo = projector?.files?.firstOrNull()?.localPath?.let { parseInfo(it) }
+        return ModelRouter.route(
+            RouteRequest(
+                model = model,
+                device = device(),
+                lmInfo = lmInfo,
+                projector = projector,
+                projectorInfo = projectorInfo,
+            ),
+        )
+    }
+
+    /** The header of a stored file, or `null` if it can no longer be read. */
+    private suspend fun parseInfo(path: String?): GgufInfo? = path?.let {
+        runCatching { localFiles.inspect(Uri.parse(it)).info }.getOrNull()
+    }
+}
+
+/** Maps a stored turn to the rendered one; stored turns carry no images. */
+private fun ConversationMessage.toChatMessage() = ChatMessage(role = role, text = text, id = id)
+
+/**
+ * One rendered turn as an engine turn. Images ride on the last turn only — earlier turns persist as
+ * text, so the model sees the conversation's words but not its pictures
+ * (`docs/04-engine-api.md` §1).
+ */
+private fun ChatMessage.toChatTurn() = ChatTurn(
+    role = role,
+    text = text,
+    images = attachments.map { it.input },
+)
+
+/** A short title for a new chat: the first line of its opening message, capped. */
+private fun titleFor(firstMessage: String): String {
+    val line = firstMessage.lineSequence().firstOrNull(String::isNotBlank)?.trim().orEmpty()
+    return if (line.length <= TITLE_MAX_LENGTH) line else line.take(TITLE_MAX_LENGTH - 1).trimEnd() + "…"
+}
+
+/** Plain-language copy for the error surfaces (`docs/06-ux-flows.md` §5), never a native message. */
+internal fun EngineError.userMessage(): String = when (this) {
+    EngineError.ModelNotFound -> "The model file is missing. Import or download it again."
+    EngineError.LoadFailedModel -> "This model couldn't be loaded — the file may be corrupt or unsupported."
+    EngineError.LoadFailedProjector -> "The projector couldn't be loaded. Check that it matches this model."
+    EngineError.OutOfMemory -> "Not enough memory to load this model. Try a smaller quantization."
+    EngineError.ContextOverflow -> "The prompt and images are too long for this model's context window."
+    EngineError.UnsupportedQuantization -> "This model uses a quantization this build can't decode."
+    is EngineError.Unknown -> "Something went wrong: $message"
+}
+
+/** Manual-DI factory for [ChatViewModel], used by the app's container (`docs/00-architecture.md` §2). */
+class ChatViewModelFactory(
+    private val repository: LocalModelRepository,
+    private val history: ChatHistoryRepository,
+    private val runtime: RuntimeSettingsRepository,
+    private val localFiles: LocalFileSource,
+    private val resolver: ContentResolver,
+    private val engines: EngineSet,
+    private val device: () -> DeviceProfile,
+) : ViewModelProvider.Factory {
+
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T =
+        ChatViewModel(repository, history, runtime, localFiles, resolver, engines, device) as T
+}
