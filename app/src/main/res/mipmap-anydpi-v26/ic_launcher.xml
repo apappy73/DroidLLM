@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The drawer icon: the designer's mark (the same artwork as the splash) on the splash's navy plate.
+    `minSdk` is 35, so this adaptive form is the only icon every device will ever ask for and no
+    per-density legacy PNG is needed.
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>

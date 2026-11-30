@@ -208,6 +208,9 @@ class ModelScopeSource(
             tags = tags,
             license = license?.takeIf { it.isNotBlank() }?.let { License(name = it) },
             gated = false,
+            // Unlike the Hub, the search itself reports the repository's total size, so no second
+            // request is needed (`ModelSource.sizeHint`).
+            sizeBytes = storageSize?.takeIf { it > 0L },
         )
     }
 
@@ -233,9 +236,13 @@ class ModelScopeSource(
 
     // `encodeDefaults` matters: the search DTO documents the wire body through defaults, and the
     // endpoint expects the whole body (bare `Name`/`PageNumber` is not enough for it to filter).
+    // `coerceInputValues` matters too: ModelScope writes an explicit `null` for a list it has no
+    // values for (`"Tasks":null`), which would otherwise fail the whole search rather than fall back
+    // to the field's default. `ignoreUnknownKeys` does not cover that case.
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        coerceInputValues = true
     }
 
     private companion object {
@@ -312,6 +319,8 @@ private data class ModelDto(
     @SerialName("License") val license: String? = null,
     @SerialName("Tags") val tags: List<String> = emptyList(),
     @SerialName("Tasks") val tasks: List<TaskDto> = emptyList(),
+    /** Total bytes the repository occupies, reported by the search itself. */
+    @SerialName("StorageSize") val storageSize: Long? = null,
 )
 
 @Serializable

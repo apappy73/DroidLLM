@@ -38,6 +38,8 @@ class LocalFileSource(
     private val resolver: ContentResolver,
     /** App-private directory a picked projector is copied into; see the class note. */
     private val projectorDirectory: File,
+    /** App-private directory for remote model files; external SAF documents are never deleted. */
+    private val managedModelDirectory: File? = null,
     private val reader: GgufReader = GgufParser(),
     private val limits: ParseLimits = ParseLimits(),
     /** How a picked URI or a stored app-private path becomes a readable source; tests fake it. */
@@ -77,6 +79,27 @@ class LocalFileSource(
 
     /** Imports exactly one picked file; returns the new model id. */
     suspend fun import(uri: Uri): Long = importAll(listOf(uri)).single()
+
+    /**
+     * Removes a library entry and only files owned by the app. SAF content URIs are records of
+     * user-owned documents, so removing one from the library never deletes the original document.
+     */
+    suspend fun remove(modelId: Long): Boolean = withContext(Dispatchers.IO) {
+        val model = repository.findById(modelId) ?: return@withContext false
+        require(model.state != ModelState.DOWNLOADING) {
+            "Wait for this download to finish before removing the model."
+        }
+        model.files.forEach { file ->
+            val uri = Uri.parse(file.localPath)
+            if (uri.scheme == null) {
+                val path = uri.path ?: return@forEach
+                deleteIfManaged(File(path))
+                deleteIfManaged(File("$path.part"))
+            }
+        }
+        repository.deleteById(modelId)
+        true
+    }
 
     /**
      * Imports a multi-select. Shards of one split model become a **single** library entry holding one
@@ -203,6 +226,17 @@ class LocalFileSource(
             val candidate = File(projectorDirectory, "$stem-$suffix$extension")
             if (!candidate.exists()) return candidate
             suffix++
+        }
+    }
+
+    private fun deleteIfManaged(file: File) {
+        val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return
+        val roots = listOfNotNull(projectorDirectory, managedModelDirectory)
+            .mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+        if (roots.any { root ->
+                canonical.path.startsWith(root.path + File.separator, ignoreCase = true)
+            }) {
+            canonical.delete()
         }
     }
 

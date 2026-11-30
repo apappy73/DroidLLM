@@ -2,7 +2,6 @@ package com.droidllm.feature.chat
 
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -126,13 +125,16 @@ fun ChatRoute(
     viewModel: ChatViewModel,
     onOpenRuntime: () -> Unit,
     onOpenContext: () -> Unit,
+    onOpenRepository: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     ChatScreen(
         state = state,
         onModelSelected = viewModel::onModelSelected,
-        onImportModels = viewModel::importModels,
+        onOpenRepository = onOpenRepository,
+        onOpenSettings = onOpenSettings,
         onUnload = viewModel::unload,
         onUnloadProjector = viewModel::unloadProjector,
         onImageMaxTokensChange = viewModel::onImageMaxTokensChange,
@@ -160,7 +162,8 @@ fun ChatRoute(
 fun ChatScreen(
     state: ChatUiState,
     onModelSelected: (Long) -> Unit,
-    onImportModels: (List<Uri>) -> Unit,
+    onOpenRepository: () -> Unit,
+    onOpenSettings: () -> Unit,
     onUnload: () -> Unit,
     onUnloadProjector: () -> Unit,
     onImageMaxTokensChange: (Int?) -> Unit,
@@ -197,10 +200,6 @@ fun ChatScreen(
     val capturePhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture(),
     ) { saved -> pendingCapture?.takeIf { saved }?.let { onAttachImages(listOf(it)) } }
-    val importModels = rememberLauncherForActivityResult(ImportDocuments()) { uris ->
-        onImportModels(uris)
-    }
-
     // One source of truth for the drawer: the ViewModel asks for it open or closed.
     LaunchedEffect(state.historyOpen) {
         if (state.historyOpen) drawerState.open() else drawerState.close()
@@ -220,7 +219,11 @@ fun ChatScreen(
                 onSelectConversation = onSelectConversation,
                 onRenameConversation = onRenameConversation,
                 onDeleteConversation = onDeleteConversation,
-                onImportModels = { importModels.launch(arrayOf("*/*")) },
+                onOpenRepository = onOpenRepository,
+                onOpenSettings = {
+                    onHistoryOpenChange(false)
+                    onOpenSettings()
+                },
                 onOpenRuntime = {
                     onHistoryOpenChange(false)
                     onOpenRuntime()
@@ -477,7 +480,8 @@ private fun HistoryDrawer(
     onSelectConversation: (Long) -> Unit,
     onRenameConversation: (Long, String) -> Unit,
     onDeleteConversation: (Long) -> Unit,
-    onImportModels: () -> Unit,
+    onOpenRepository: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenRuntime: () -> Unit,
     onOpenContext: () -> Unit,
     onOpenSampling: () -> Unit,
@@ -596,7 +600,7 @@ private fun HistoryDrawer(
                 }
                 item {
                     DrawerSectionLabel("Options")
-                    DrawerAction("Model repository", "Import a local model", onImportModels)
+                    DrawerAction("Model repository", "Search or import models", onOpenRepository)
                     DrawerAction(
                         "Response style",
                         state.persona?.name ?: "Choose how replies should sound",
@@ -628,6 +632,11 @@ private fun HistoryDrawer(
                         "Context usage",
                         "See space used by this chat",
                         onOpenContext,
+                    )
+                    DrawerAction(
+                        "Settings",
+                        "Hugging Face access token",
+                        onOpenSettings,
                     )
                     if (state.loaded) DrawerAction("Unload model", null, onUnload)
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1259,16 +1268,4 @@ private fun clipboardImageUri(context: Context): Uri? {
 private fun warningMessage(code: String): String = when (code) {
     "W_UNKNOWN_QUANT" -> "Unrecognized quantization; it may not load."
     else -> code
-}
-
-/**
- * `OpenMultipleDocuments` plus the persistable flag: the library keeps the picked `content://` URI
- * rather than copying the file (`docs/03-sources-and-store.md` §4), so read access has to outlive the
- * process.
- */
-private class ImportDocuments : ActivityResultContracts.OpenMultipleDocuments() {
-    override fun createIntent(context: Context, input: Array<String>): Intent =
-        super.createIntent(context, input).addFlags(
-            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION,
-        )
 }

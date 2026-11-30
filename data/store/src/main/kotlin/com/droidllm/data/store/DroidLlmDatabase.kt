@@ -22,8 +22,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ConversationEntity::class,
         ConversationMessageEntity::class,
         RuntimeSettingsEntity::class,
+        AppSettingsEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class DroidLlmDatabase : RoomDatabase() {
@@ -37,6 +38,8 @@ abstract class DroidLlmDatabase : RoomDatabase() {
     abstract fun conversationDao(): ConversationDao
 
     abstract fun runtimeSettingsDao(): RuntimeSettingsDao
+
+    abstract fun appSettingsDao(): AppSettingsDao
 
     companion object {
         const val NAME = "droidllm.db"
@@ -80,9 +83,22 @@ abstract class DroidLlmDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the single-row app-settings table (`docs/03-sources-and-store.md` §7) that holds the
+         * Hugging Face token. It starts empty, so reads fall back to "no token configured".
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `app_settings` (`id` INTEGER NOT NULL, " +
+                        "`hfToken` TEXT, PRIMARY KEY(`id`))",
+                )
+            }
+        }
+
         fun create(context: Context): DroidLlmDatabase =
             Room.databaseBuilder(context.applicationContext, DroidLlmDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

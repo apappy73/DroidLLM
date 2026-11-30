@@ -26,4 +26,5 @@ include(":engine:api")
 include(":engine:impl")
 
 include(":feature:chat")
+include(":feature:library")
 include(":app")

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        The launcher icon's background plate. It is the same deep navy as the splash
+        (:app:ui/SplashScreen, Theme.DroidLlm), so the drawer icon and the launch screen read as one
+        identity.
+    -->
+    <color name="ic_launcher_background">#FF0A1020</color>
+</resources>

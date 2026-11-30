@@ -185,6 +185,20 @@ class HuggingFaceSourceTest {
     }
 
     @Test
+    fun `downloadHeaders carries the bearer token for a gated repo`() = runTest {
+        assertEquals(
+            mapOf("Authorization" to "Bearer hf_secret"),
+            source(token = "hf_secret").downloadHeaders(),
+        )
+    }
+
+    @Test
+    fun `downloadHeaders are empty without a token`() = runTest {
+        assertTrue(source().downloadHeaders().isEmpty())
+        assertTrue(source(token = "  ").downloadHeaders().isEmpty())
+    }
+
+    @Test
     fun `resolveSha256 returns the listed hash without a request`() = runTest {
         val file = RemoteFile("a.gguf", 1, SHA_A, isGguf = true, isProjectorCandidate = false)
 
@@ -266,6 +280,26 @@ class HuggingFaceSourceTest {
         val http = error as SourceHttpException
         assertEquals(401, http.statusCode)
         assertTrue(http.url.endsWith("/api/models/o/n/tree/main?recursive=true"))
+    }
+
+    @Test
+    fun `sizeHint reads the repository total from usedStorage`() = runTest {
+        // The search listing omits `usedStorage`, so this is the extra request the fill makes.
+        server.enqueue(MockResponse().setBody("""{"usedStorage":55586106920}"""))
+
+        val size = source().sizeHint(RepoId("Qwen", "Qwen2.5-7B-GGUF"))
+
+        assertEquals(55586106920L, size)
+        assertEquals("/api/models/Qwen/Qwen2.5-7B-GGUF", server.takeRequest().path)
+    }
+
+    @Test
+    fun `sizeHint reports nothing for a missing or empty total`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"id":"o/n"}"""))
+        assertNull(source().sizeHint(RepoId("o", "n")))
+
+        server.enqueue(MockResponse().setBody("""{"usedStorage":0}"""))
+        assertNull(source().sizeHint(RepoId("o", "n")))
     }
 
     private companion object {

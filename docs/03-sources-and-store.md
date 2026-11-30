@@ -16,6 +16,7 @@ interface ModelSource {
     fun downloadUrl(repo: RepoId, file: RemoteFile, revision: String = "main"): String
     suspend fun resolveSha256(repo: RepoId, file: RemoteFile): String?   // if exposed
     suspend fun license(repo: RepoId): License?
+    suspend fun sizeHint(repo: RepoId): Long? = null                     // if the search omits size
 }
 
 data class RemoteFile(
@@ -26,15 +27,27 @@ data class RemoteFile(
 
 `listFiles` is responsible for surfacing **sibling `mmproj` files** so the UI can offer pairing.
 
+`RemoteModel.sizeBytes` is the repository's **total** size where the source can supply it, and
+`sizeHint` is the fallback for a source whose search response cannot carry one. It is best-effort: a
+source that has nothing to report returns `null` (the interface default), callers fill sizes in after
+the list is shown, and a failed lookup is dropped rather than surfaced
+(`docs/06-ux-flows.md` §2, `LibraryViewModel.fillSizes`).
+
 ## 2. Hugging Face source
 
 - **List**: `GET /api/models/{repo}/tree/{revision}?recursive=true`; follow the `Link` header for
   pagination; filter `.gguf`. Some repos nest `.gguf` in subfolders — `recursive=true` handles this.
 - **Download**: `https://huggingface.co/{repo}/resolve/{revision}/{path}`.
 - **Integrity**: use the LFS object's SHA-256 from the `X-Linked-Etag` response header where present.
-- **Gated repos**: read `HF_TOKEN` from settings; surface the license/acceptance step **before**
-  starting the download rather than failing mid-transfer.
+- **Gated repos**: read `HF_TOKEN` from settings (`docs/06-ux-flows.md` §1, Settings); surface the
+  license/acceptance step **before** starting the download rather than failing mid-transfer. The
+  token rides along as `Authorization: Bearer …` — on search/list/metadata via the source's own
+  request, and on the download via `ModelSource.downloadHeaders()` (see §5).
 - **License**: read the repo's model card metadata / `LICENSE` file for display + attribution.
+- **Size**: the `/api/models` search listing carries **no** size (the `expand` parameter is rejected
+  with HTTP 400), so `sizeHint` reads `usedStorage` from the single-repo `GET /api/models/{repo}`
+  endpoint — one extra request per result. That field is the **whole** repository, every quantisation
+  and the card included, so the UI labels it as a total rather than a download size.
 
 ## 3. ModelScope source
 
@@ -43,6 +56,12 @@ data class RemoteFile(
   — the `/resolve/main/...` HF convention does **not** apply.
 - **Integrity**: the file listing carries an LFS `Sha256` per file, which `resolveSha256` returns
   without an extra request; the download response also echoes it as `X-Linked-ETag`.
+- **Search**: `PUT https://modelscope.cn/api/v1/dolphin/models` with a paged JSON body, returning
+  `Data.Model.Models[]`. A repo that declares no task sends an explicit `"Tasks":null`, so the
+  decoder sets `coerceInputValues = true` — without it the whole page fails to parse, because a
+  Kotlin default only applies to an **absent** key, not a `null` one.
+- **Size**: unlike the Hub, each search entry carries `StorageSize`, so the repository total is
+  mapped straight onto `RemoteModel.sizeBytes` and **no** `sizeHint` request is needed.
 - Treated as a **peer** source, not a dependency: if unreachable/blocked, the UI offers the HF source
   or local import for the same model.
 
@@ -68,6 +87,10 @@ data class RemoteFile(
 - **Scheduling/retry**: exponential backoff, Wi-Fi-only option, and a per-file state machine.
 - **Mirror switch**: the UI can swap the source for an in-flight (not-yet-committed) model.
 - **Atomic commit**: download to a temp file, verify, then atomically move into the model directory.
+- **Auth**: `DownloadRequest.headers` is the hook for a transfer that needs credentials. The source
+  supplies them through `ModelSource.downloadHeaders()` (default `emptyMap()`), which
+  `FileDownloader.buildRequest` merges before adding its own `Range`/`If-Range`. Only
+  `HuggingFaceSource` overrides it today, returning the bearer token for a gated repo.
 
 ## 6. mmproj auto-pairing
 
@@ -124,6 +147,11 @@ runtime_settings          -- one row (id = 1)
 id (PK, always 1)
 nThreads      (nullable)
 contextLength (nullable)
+
+app_settings              -- one row (id = 1)
+------------
+id (PK, always 1)
+hfToken       (nullable)
 ```
 
 Notes:
@@ -141,12 +169,18 @@ Notes:
   drawer can list chats most-recently-active first. The shared `MessageRole` enum
   (`:core:model`) is stored by name. `ChatHistoryRepository` wraps the DAO and owns these
   bookkeeping rules, mirroring `LocalModelRepository`.
-- **Schema versions**: the database is at **v3**. `MIGRATION_1_2` adds `conversations` and
-  `conversation_messages`; `MIGRATION_2_3` adds the single-row `runtime_settings`. All are new and
-  empty, so the migrations only create schema.
+- **Schema versions**: the database is at **v4**. `MIGRATION_1_2` adds `conversations` and
+  `conversation_messages`; `MIGRATION_2_3` adds the single-row `runtime_settings`;
+  `MIGRATION_3_4` adds the single-row `app_settings`. All are new and empty, so the migrations only
+  create schema.
 - **Runtime settings** holds one row (`id = 1`, `@Upsert`): the load-time knobs the runtime screen
   edits (`docs/06-ux-flows.md` §4). A `null` column means "engine default", so an empty table reads
   back as `RuntimeSettings()`; `RuntimeSettingsRepository` applies that fallback.
+- **App settings** holds one row (`id = 1`, `@Upsert`): connection settings shared by every remote
+  source, i.e. the Hugging Face token the Settings screen edits (`docs/06-ux-flows.md` §1). `null`
+  means "no token"; an empty table reads back as `AppSettings()`. Because `HuggingFaceSource` takes
+  the token as a `() -> String?` lambda, `AppContainer` mirrors the stored value into a `@Volatile`
+  field so a saved token applies to the next request without rebuilding the source.
 
 ## 8. Licensing / attribution
 

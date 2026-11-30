@@ -1,5 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The UI is Compose-only, so the platform theme just needs to be action-bar-less. -->
-    <style name="Theme.DroidLlm" parent="android:Theme.Material.Light.NoActionBar" />
+    <!--
+        The UI is Compose-only, so the platform theme just needs to be action-bar-less.
+
+        `windowBackground` and the Android 12+ system-splash attributes all match the Compose splash
+        (:app:ui/SplashScreen): a solid deep-navy window with a transparent icon. That way the system
+        splash is effectively invisible — no white flash, no stray launcher icon — and the Compose
+        splash with its "Get started" button appears to be the app's only launch screen.
+    -->
+    <style name="Theme.DroidLlm" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FF0A1020</item>
+        <item name="android:windowSplashScreenBackground">#FF0A1020</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon_blank</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#00000000</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+    </style>
 </resources>

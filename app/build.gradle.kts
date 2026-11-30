@@ -30,9 +30,24 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    signingConfigs {
+        // There is no distribution key yet, so the release variant is signed with the local Android
+        // debug keystore. That keeps `assembleRelease` installable and — because the certificate
+        // matches the debug install — lets it upgrade in place instead of forcing the uninstall that
+        // a new key would require (which would delete the downloaded models). Swap in a real
+        // keystore before anything is published.
+        create("release") {
+            storeFile = File(System.getProperty("user.home"), ".android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }
@@ -43,6 +58,7 @@ kotlin {
 
 dependencies {
     implementation(project(":feature:chat"))
+    implementation(project(":feature:library"))
     implementation(project(":engine:impl"))
     implementation(project(":engine:api"))
     implementation(project(":data:store"))

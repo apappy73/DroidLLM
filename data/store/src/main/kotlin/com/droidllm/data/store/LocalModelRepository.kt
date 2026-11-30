@@ -80,6 +80,12 @@ class LocalModelRepository(
         }
     }
 
+    /** Updates parsed metadata for one persisted file after a remote download completes. */
+    suspend fun updateFile(file: ModelFile) {
+        require(file.id > 0L) { "A persisted file id is required." }
+        fileDao.update(file.toEntity())
+    }
+
     /** Moves a model along the state machine; [error] is only meaningful for [ModelState.ERROR]. */
     suspend fun updateState(id: Long, state: ModelState, error: String? = null) {
         modelDao.updateState(id, state.name, error, clock().toEpochMilli())

@@ -48,8 +48,8 @@ Native                  llama.cpp + libmtmd (single fork build), via JNI
 | `:data:sources` | Android lib | `HuggingFaceSource`, `ModelScopeSource`, `LocalFileSource`, downloader | `:core:model`, `:core:gguf`, `:data:store` |
 | `:engine:api` | Kotlin/JVM | `InferenceEngine`, `Session`, `SamplingParams`, `EngineError` | `:core:model` |
 | `:engine:impl` | Android lib | JNI bindings to the native build; `TextEngine`, `VisionEngine` | `:engine:api` |
-| `:feature:browser` | Android lib | HF/ModelScope browsing + download UI | domain |
-| `:feature:library` | Android lib | Local model list, import, pairing | domain |
+| `:feature:browser` | Android lib | Future dedicated remote model detail/browse flows | sources |
+| `:feature:library` | Android lib | Model Repository (remote search + local library), import, storage management | sources, store |
 | `:feature:chat` | Android lib | Chat, history, image attach, personas, params | domain |
 
 Rules:

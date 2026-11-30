@@ -52,7 +52,8 @@ class ModelScopeSourceTest {
                       "Path": "Qwen", "Name": "Qwen3-VL-4B-GGUF",
                       "Downloads": 1112002, "Stars": 1880,
                       "LastUpdatedTime": 1794061068, "License": "apache-2.0",
-                      "Tags": ["gguf"], "Tasks": [{"Name": "text-generation"}]
+                      "Tags": ["gguf"], "Tasks": [{"Name": "text-generation"}],
+                      "StorageSize": 55586106920
                     }
                   ] } }
                 }
@@ -73,6 +74,8 @@ class ModelScopeSourceTest {
         assertFalse(model.gated)
         assertFalse(model.license!!.requiresAcceptance)
         assertEquals(Instant.ofEpochSecond(1794061068), model.lastModified)
+        // The search itself reports the repository total, so no extra request is needed.
+        assertEquals(55586106920L, model.sizeBytes)
         assertFalse(page.hasMore)
 
         val request = server.takeRequest()
@@ -119,6 +122,30 @@ class ModelScopeSourceTest {
 
         assertTrue(page.items.isEmpty())
         assertNull(page.nextPage)
+    }
+
+    @Test
+    fun `search tolerates an explicit null for a list-valued field`() = runTest {
+        // Live ModelScope writes `"Tasks":null` for a repo that declares no task, which used to fail
+        // the whole response with `Unexpected JSON token … Expected start of the array`.
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "Code": 200, "Success": true,
+                  "Data": { "Model": { "TotalCount": 1, "Models": [
+                    { "Path": "Qwen", "Name": "Qwen3-VL-4B-GGUF", "Tags": null, "Tasks": null }
+                  ] } }
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val model = source().search("qwen").items.single()
+
+        assertEquals(RepoId("Qwen", "Qwen3-VL-4B-GGUF"), model.repoId)
+        assertNull(model.pipelineTag)
+        assertTrue(model.tags.isEmpty())
     }
 
     @Test

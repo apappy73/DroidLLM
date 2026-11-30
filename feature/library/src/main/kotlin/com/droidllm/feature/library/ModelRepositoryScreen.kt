@@ -1,0 +1,943 @@
+package com.droidllm.feature.library
+
+import android.content.Context
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.droidllm.core.model.FileRole
+import com.droidllm.core.model.LocalModel
+import com.droidllm.core.model.ModelState
+import com.droidllm.core.model.SourceType
+import com.droidllm.data.sources.RemoteFile
+import com.droidllm.data.sources.RemoteModel
+import com.droidllm.data.sources.ModelSource
+import com.droidllm.data.store.AppSettingsRepository
+import com.droidllm.data.store.LocalModelRepository
+import com.droidllm.data.store.StorageMaintenance
+import com.droidllm.data.sources.FileDownloader
+import com.droidllm.data.sources.LocalFileSource
+import java.io.File
+import java.util.Locale
+
+/** Shared by the repository, storage and settings screens so they read as one surface. */
+internal val ScreenBackground = Color(0xFF0B0D10)
+internal val PanelBackground = Color(0xFF14191F)
+internal val PanelRaised = Color(0xFF1C232C)
+internal val PanelStroke = Color(0xFF27313D)
+internal val PrimaryText = Color(0xFFEAF0F8)
+internal val MutedText = Color(0xFF8794A6)
+internal val AccentBlue = Color(0xFF7C9CFF)
+internal val AccentMint = Color(0xFF6EE7B7)
+internal val AccentAmber = Color(0xFFFFB86B)
+internal val ErrorRed = Color(0xFFFF8D8D)
+
+@Composable
+fun rememberLibraryViewModel(
+    repository: LocalModelRepository,
+    localFiles: LocalFileSource,
+    sources: Map<SourceType, ModelSource>,
+    downloader: FileDownloader,
+    appSettings: AppSettingsRepository,
+    modelDirectory: File,
+    projectorDirectory: File,
+    storageMaintenance: StorageMaintenance,
+): LibraryViewModel {
+    val context = LocalContext.current.applicationContext
+    return viewModel(
+        factory = LibraryViewModel.Factory(
+            context = context,
+            resolver = context.contentResolver,
+            repository = repository,
+            localFiles = localFiles,
+            sources = sources,
+            downloader = downloader,
+            appSettings = appSettings,
+            modelDirectory = modelDirectory,
+            projectorDirectory = projectorDirectory,
+            storageMaintenance = storageMaintenance,
+        ),
+    )
+}
+
+@Composable
+fun ModelRepositoryRoute(
+    viewModel: LibraryViewModel,
+    loadedModelId: Long?,
+    onBack: () -> Unit,
+    onOpenStorage: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onLoadModel: (Long) -> Unit,
+    onBeforeRemove: (Long, () -> Unit) -> Unit,
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val picker = rememberLauncherForActivityResult(PersistableOpenMultipleDocuments()) { uris ->
+        viewModel.importModels(uris)
+    }
+    ModelRepositoryScreen(
+        state = state,
+        loadedModelId = loadedModelId,
+        onBack = onBack,
+        onOpenStorage = onOpenStorage,
+        onOpenSettings = onOpenSettings,
+        onImport = { picker.launch(arrayOf("*/*")) },
+        onQueryChange = viewModel::setQuery,
+        onSourceChange = viewModel::setSource,
+        onFilterChange = viewModel::setFilter,
+        onLoadMore = viewModel::loadMore,
+        onOpenModel = viewModel::openRemoteModel,
+        onCloseModel = viewModel::closeRemoteModel,
+        onDownload = viewModel::download,
+        onLoadModel = onLoadModel,
+        onRemoveModel = { id -> onBeforeRemove(id) { viewModel.removeModel(id) } },
+        onDismissMessage = viewModel::dismissMessage,
+    )
+}
+
+@Composable
+fun ModelRepositoryScreen(
+    state: LibraryUiState,
+    loadedModelId: Long?,
+    onBack: () -> Unit,
+    onOpenStorage: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onImport: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSourceChange: (SourceType) -> Unit,
+    onFilterChange: (RepositoryFilter) -> Unit,
+    onLoadMore: () -> Unit,
+    onOpenModel: (RemoteModel) -> Unit,
+    onCloseModel: () -> Unit,
+    onDownload: (RemoteFile) -> Unit,
+    onLoadModel: (Long) -> Unit,
+    onRemoveModel: (Long) -> Unit,
+    onDismissMessage: () -> Unit,
+) {
+    var sourceMenu by remember { mutableStateOf(false) }
+    var modelToRemove by remember { mutableStateOf<LocalModel?>(null) }
+    val installed = state.models
+        .filter { matchesLocalModel(it, state.query, state.filter) }
+    val installedRepoIds = state.models.mapNotNullTo(mutableSetOf()) { it.repoId?.toString() }
+    val available = if (state.filter == RepositoryFilter.INSTALLED) {
+        emptyList()
+    } else {
+        state.remoteModels.filter { remote ->
+            remote.repoId.toString() !in installedRepoIds && matchesRemoteModel(remote, state.filter)
+        }
+    }
+    val selectedRemote = state.selectedRemoteModel
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ScreenBackground)
+            // The chat screen gets this from `Scaffold`; the theme draws edge-to-edge (targetSdk 35),
+            // so without it the top bar sits under the status bar and the last row under the
+            // navigation bar. Applied after `background` so the panel still bleeds behind both.
+            .windowInsetsPadding(WindowInsets.systemBars),
+    ) {
+        RepositoryTopBar(
+            onBack = onBack,
+            onImport = onImport,
+            onOpenStorage = onOpenStorage,
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            SearchBox(
+                query = state.query,
+                sourceType = state.sourceType,
+                sourceMenuExpanded = sourceMenu,
+                onQueryChange = onQueryChange,
+                onSourceButton = { sourceMenu = true },
+                onSourceDismiss = { sourceMenu = false },
+                onSourceChange = {
+                    sourceMenu = false
+                    onSourceChange(it)
+                },
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RepositoryFilter.entries.forEach { filter ->
+                    FilterChip(
+                        text = filter.label,
+                        selected = filter == state.filter,
+                        onClick = { onFilterChange(filter) },
+                    )
+                }
+            }
+
+            state.error?.let { MessageBanner(it, isError = true, onDismissMessage) }
+            state.notice?.let { MessageBanner(it, isError = false, onDismissMessage) }
+            if (state.importing) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentBlue)
+                    Text("Checking selected GGUF files…", color = MutedText, fontSize = 12.sp)
+                }
+            }
+
+            SectionLabel("Installed", installed.size)
+            if (installed.isEmpty()) {
+                EmptyCard(
+                    title = if (state.models.isEmpty()) "Your library is empty" else "No installed models match",
+                    detail = if (state.models.isEmpty()) {
+                        "Search above or import a GGUF file with +."
+                    } else {
+                        "Try another filter or search."
+                    },
+                )
+            } else {
+                ModelCard(
+                    models = installed,
+                    loadedModelId = loadedModelId,
+                    downloads = state.downloads,
+                    onLoadModel = onLoadModel,
+                    onRemoveModel = { modelToRemove = it },
+                )
+            }
+
+            if (state.filter != RepositoryFilter.INSTALLED) {
+                SectionLabel("Available", available.size.takeIf { !state.searching })
+                when {
+                    state.searching -> LoadingCard("Searching ${sourceName(state.sourceType)}…")
+                    available.isEmpty() -> EmptyCard(
+                        title = if (state.query.isBlank()) "Search for a model" else "No matching models",
+                        detail = if (state.query.isBlank()) {
+                            "Enter a model name or repository ID."
+                        } else {
+                            "Try a shorter name, or switch sources."
+                        },
+                    )
+                    else -> RemoteModelCard(models = available, onOpen = onOpenModel)
+                }
+                if (state.nextPage != null) {
+                    TextButton(
+                        onClick = onLoadMore,
+                        enabled = !state.loadingMore,
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    ) {
+                        if (state.loadingMore) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = AccentBlue,
+                            )
+                        } else {
+                            Text("Load more", color = AccentBlue)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (selectedRemote != null) {
+        RemoteFilesDialog(
+            model = selectedRemote,
+            files = state.remoteFiles,
+            loading = state.loadingFiles,
+            error = state.error,
+            hasToken = !state.hfToken.isNullOrBlank(),
+            onDownload = onDownload,
+            onOpenSettings = onOpenSettings,
+            onDismiss = onCloseModel,
+        )
+    }
+
+    modelToRemove?.let { model ->
+        RemoveModelDialog(
+            model = model,
+            onConfirm = {
+                modelToRemove = null
+                onRemoveModel(model.id)
+            },
+            onDismiss = { modelToRemove = null },
+        )
+    }
+}
+
+@Composable
+private fun RepositoryTopBar(
+    onBack: () -> Unit,
+    onImport: () -> Unit,
+    onOpenStorage: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onBack, modifier = Modifier.widthIn(min = 48.dp)) {
+            Text("‹", color = PrimaryText, fontSize = 27.sp, lineHeight = 28.sp)
+        }
+        Text(
+            "Model Repository",
+            modifier = Modifier.weight(1f),
+            color = PrimaryText,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 16.sp,
+            maxLines = 1,
+        )
+        TextButton(onClick = onOpenStorage) {
+            Text("Storage", color = MutedText, fontSize = 12.sp)
+        }
+        TextButton(onClick = onImport, modifier = Modifier.widthIn(min = 42.dp)) {
+            Text("+", color = PrimaryText, fontSize = 24.sp)
+        }
+    }
+}
+
+@Composable
+private fun SearchBox(
+    query: String,
+    sourceType: SourceType,
+    sourceMenuExpanded: Boolean,
+    onQueryChange: (String) -> Unit,
+    onSourceButton: () -> Unit,
+    onSourceDismiss: () -> Unit,
+    onSourceChange: (SourceType) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(PanelBackground)
+            .border(1.dp, PanelStroke, RoundedCornerShape(14.dp))
+            .padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Search", color = MutedText, fontSize = 11.sp)
+        Spacer(Modifier.width(10.dp))
+        androidx.compose.foundation.text.BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = PrimaryText),
+            decorationBox = { inner ->
+                Box {
+                    if (query.isEmpty()) {
+                        Text(
+                            "Models or owner/name…",
+                            color = MutedText.copy(alpha = 0.8f),
+                            fontSize = 12.sp,
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
+        Box {
+            TextButton(onClick = onSourceButton) {
+                Text(if (sourceType == SourceType.HUGGING_FACE) "HF ▾" else "MS ▾", color = AccentBlue, fontSize = 11.sp)
+            }
+            DropdownMenu(expanded = sourceMenuExpanded, onDismissRequest = onSourceDismiss) {
+                DropdownMenuItem(
+                    text = { Text("Hugging Face") },
+                    onClick = { onSourceChange(SourceType.HUGGING_FACE) },
+                )
+                DropdownMenuItem(
+                    text = { Text("ModelScope") },
+                    onClick = { onSourceChange(SourceType.MODEL_SCOPE) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .height(44.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (selected) AccentBlue.copy(alpha = 0.15f) else ScreenBackground)
+                .border(1.dp, if (selected) AccentBlue.copy(alpha = 0.7f) else PanelStroke, CircleShape)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text,
+                color = if (selected) PrimaryText else MutedText,
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SectionLabel(title: String, count: Int?) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Text(
+            title.uppercase(Locale.ROOT),
+            color = MutedText,
+            fontSize = 10.sp,
+            letterSpacing = 1.5.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        if (count != null) Text(count.toString(), color = MutedText.copy(alpha = 0.65f), fontSize = 10.sp)
+        Spacer(Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun ModelCard(
+    models: List<LocalModel>,
+    loadedModelId: Long?,
+    downloads: Map<Long, DownloadProgress>,
+    onLoadModel: (Long) -> Unit,
+    onRemoveModel: (LocalModel) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(17.dp))
+            .background(PanelBackground)
+            .border(1.dp, PanelStroke, RoundedCornerShape(17.dp)),
+    ) {
+        models.forEachIndexed { index, model ->
+            if (index > 0) androidx.compose.material3.HorizontalDivider(color = PanelStroke.copy(alpha = 0.75f))
+            ModelRow(
+                model = model,
+                loadedModelId = loadedModelId,
+                download = downloads[model.id],
+                onLoadModel = onLoadModel,
+                onRemove = { onRemoveModel(model) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelRow(
+    model: LocalModel,
+    loadedModelId: Long?,
+    download: DownloadProgress?,
+    onLoadModel: (Long) -> Unit,
+    onRemove: () -> Unit,
+) {
+    val isLoaded = model.id == loadedModelId
+    val isProjector = model.projectorType != null
+    val canLoad = model.state == ModelState.READY && !isProjector
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(if (isLoaded) AccentMint else MutedText.copy(alpha = 0.48f)),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                model.displayName,
+                color = PrimaryText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                buildString {
+                    append(model.files.firstOrNull { it.role != FileRole.PROJECTOR }?.quantization
+                        ?.types?.firstOrNull()?.name ?: if (isProjector) "Vision projector" else "GGUF")
+                    append(" · ")
+                    append(formatBytes(model.sizeBytes))
+                    model.contextLength?.let { append(" · ctx ${formatTokenCount(it)}") }
+                },
+                color = MutedText,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (model.hasVision) TagBadge("VISION", AccentBlue)
+                if (model.prismFormats) TagBadge("PRISM", Color(0xFFB69CFF))
+                when (model.state) {
+                    ModelState.DOWNLOADING -> TagBadge("DOWNLOADING", AccentAmber)
+                    ModelState.ERROR -> TagBadge("NEEDS ATTENTION", ErrorRed)
+                    ModelState.IMPORTED -> TagBadge("CHECKING FILES", AccentAmber)
+                    ModelState.DISCOVERED, ModelState.DOWNLOADED -> TagBadge("NOT READY", MutedText)
+                    ModelState.READY -> Unit
+                }
+            }
+            if (download != null) {
+                val total = download.totalBytes?.takeIf { it > 0L }
+                val fraction = total?.let { (download.downloadedBytes.toFloat() / it).coerceIn(0f, 1f) }
+                if (fraction != null) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape),
+                        color = AccentBlue,
+                        trackColor = PanelRaised,
+                    )
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            when {
+                isLoaded -> SmallAction("Loaded", enabled = false)
+                canLoad -> SmallAction("Load", primary = true) { onLoadModel(model.id) }
+                model.state == ModelState.DOWNLOADING -> SmallAction("Working", enabled = false)
+                else -> SmallAction(if (isProjector) "Paired" else "Details", enabled = false)
+            }
+            // Removing an installed model is here, next to Load, so a model can be freed from the
+            // screen you pick it from; the same action lives in the Storage Manager.
+            SmallAction("Remove", enabled = model.state != ModelState.DOWNLOADING) { onRemove() }
+        }
+    }
+}
+
+@Composable
+private fun RemoteModelCard(models: List<RemoteModel>, onOpen: (RemoteModel) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(17.dp))
+            .background(PanelBackground)
+            .border(1.dp, PanelStroke, RoundedCornerShape(17.dp)),
+    ) {
+        models.forEachIndexed { index, model ->
+            if (index > 0) androidx.compose.material3.HorizontalDivider(color = PanelStroke.copy(alpha = 0.75f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 13.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(MutedText.copy(alpha = 0.45f)),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        model.repoId.name,
+                        color = PrimaryText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(model.repoId.toString(), color = MutedText, fontSize = 10.sp, maxLines = 1)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (remoteIsVision(model)) TagBadge("VISION", AccentBlue)
+                        if (remoteIsCoder(model)) TagBadge("CODER", Color(0xFF92B5CE))
+                        model.license?.name?.takeIf(String::isNotBlank)?.let { TagBadge(it.uppercase(), MutedText) }
+                        // The whole repository, not one file: a repo holds several quantisations, so
+                        // the label reads "total" and only appears once the lookup has answered.
+                        model.sizeBytes?.let {
+                            Text("≈ ${formatBytes(it)} total", color = MutedText, fontSize = 10.sp, maxLines = 1)
+                        }
+                    }
+                }
+                SmallAction("↓ Get", primary = true) { onOpen(model) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteFilesDialog(
+    model: RemoteModel,
+    files: List<RemoteFile>,
+    loading: Boolean,
+    error: String?,
+    hasToken: Boolean,
+    onDownload: (RemoteFile) -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // A gated repo hides its file list from an unauthenticated caller, so asking for a token is the
+    // only useful next step (`docs/06-ux-flows.md` §2).
+    val needsToken = model.gated && !hasToken
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelBackground,
+        titleContentColor = PrimaryText,
+        textContentColor = MutedText,
+        title = { Text(model.repoId.toString(), fontSize = 16.sp) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                error?.let { Text(it, color = ErrorRed, fontSize = 11.sp) }
+                if (needsToken) {
+                    Text(
+                        "This repository is gated, so it needs your Hugging Face token before its " +
+                            "files can be listed or downloaded.",
+                        color = AccentAmber,
+                        fontSize = 12.sp,
+                    )
+                    SmallAction("Add token in Settings", primary = true) {
+                        onOpenSettings()
+                        onDismiss()
+                    }
+                } else if (loading) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = AccentBlue, strokeWidth = 2.dp)
+                        Text("Finding GGUF files…", color = MutedText, fontSize = 12.sp)
+                    }
+                } else if (files.isEmpty()) {
+                    Text("No GGUF files were found in this repository.", color = MutedText, fontSize = 12.sp)
+                } else {
+                    Text("Choose a GGUF file to download:", color = MutedText, fontSize = 12.sp)
+                    files.forEach { file ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(PanelRaised)
+                                .padding(start = 11.dp, end = 7.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    file.path,
+                                    color = PrimaryText,
+                                    fontSize = 11.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    buildString {
+                                        append(formatBytes(file.sizeBytes))
+                                        if (file.isProjectorCandidate) append(" · possible projector")
+                                    },
+                                    color = MutedText,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            SmallAction("Get", primary = true) {
+                                onDownload(file)
+                                onDismiss()
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = AccentBlue) }
+        },
+    )
+}
+
+@Composable
+private fun TagBadge(text: String, tint: Color) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(tint.copy(alpha = 0.14f))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text,
+            color = tint,
+            fontSize = 8.sp,
+            letterSpacing = 0.25.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SmallAction(
+    label: String,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit = {},
+) {
+    Box(
+        modifier = Modifier
+            .widthIn(min = 48.dp)
+            .height(48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.height(32.dp),
+            shape = RoundedCornerShape(8.dp),
+            color = if (primary) AccentBlue.copy(alpha = 0.13f) else PanelRaised,
+            border = BorderStroke(1.dp, if (primary) AccentBlue.copy(alpha = 0.55f) else PanelStroke),
+        ) {
+            Box(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    color = if (enabled || primary) PrimaryText else MutedText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyCard(title: String, detail: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(PanelBackground)
+            .border(1.dp, PanelStroke, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(title, color = PrimaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(detail, color = MutedText, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun LoadingCard(label: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(PanelBackground)
+            .border(1.dp, PanelStroke, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentBlue)
+        Text(label, color = MutedText, fontSize = 11.sp)
+    }
+}
+
+/**
+ * The confirmation both the repository and the storage manager raise before deleting an installed
+ * model, so the wording and the guard rails cannot drift apart between the two screens.
+ */
+@Composable
+internal fun RemoveModelDialog(
+    model: LocalModel,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelBackground,
+        titleContentColor = PrimaryText,
+        textContentColor = MutedText,
+        title = { Text("Remove model?") },
+        text = {
+            Text(
+                if (model.state == ModelState.DOWNLOADING) {
+                    "This download is still active. Wait for it to finish before removing it."
+                } else if (model.repoId != null) {
+                    "Remove ${model.displayName} and its app-managed model files?"
+                } else {
+                    "Remove ${model.displayName} from the library? Original picked files will remain untouched."
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = model.state != ModelState.DOWNLOADING,
+                onClick = onConfirm,
+            ) {
+                Text("Remove", color = ErrorRed)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = AccentBlue) }
+        },
+    )
+}
+
+@Composable
+internal fun MessageBanner(message: String, isError: Boolean, onDismiss: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (isError) ErrorRed.copy(alpha = 0.1f) else AccentMint.copy(alpha = 0.09f))
+            .padding(start = 11.dp, end = 5.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            message,
+            modifier = Modifier.weight(1f),
+            color = if (isError) ErrorRed else AccentMint,
+            fontSize = 11.sp,
+        )
+        TextButton(onClick = onDismiss) {
+            Text("Dismiss", color = if (isError) ErrorRed else AccentMint, fontSize = 10.sp)
+        }
+    }
+}
+
+internal fun matchesLocalModel(
+    model: LocalModel,
+    query: String,
+    filter: RepositoryFilter,
+): Boolean {
+    val searchable = listOfNotNull(model.displayName, model.repoId?.toString(), model.architecture)
+        .joinToString(" ")
+    if (query.isNotBlank() && !searchable.contains(query.trim(), ignoreCase = true)) return false
+    return when (filter) {
+        RepositoryFilter.ALL, RepositoryFilter.INSTALLED -> true
+        RepositoryFilter.VISION -> model.hasVision || model.projectorType != null
+        RepositoryFilter.CODER -> searchable.contains("coder", ignoreCase = true)
+        RepositoryFilter.SMALL -> model.sizeBytes in 1..(2L * 1024 * 1024 * 1024)
+    }
+}
+
+internal fun matchesRemoteModel(model: RemoteModel, filter: RepositoryFilter): Boolean =
+    when (filter) {
+        RepositoryFilter.ALL -> true
+        RepositoryFilter.INSTALLED -> false
+        RepositoryFilter.VISION -> remoteIsVision(model)
+        RepositoryFilter.CODER -> remoteIsCoder(model)
+        RepositoryFilter.SMALL -> remoteLooksSmall(model)
+    }
+
+private fun remoteIsVision(model: RemoteModel): Boolean =
+    (model.repoId.toString() + " " + model.tags.joinToString(" "))
+        .contains(Regex("vision|vl-|multimodal|image", RegexOption.IGNORE_CASE))
+
+private fun remoteIsCoder(model: RemoteModel): Boolean =
+    (model.repoId.toString() + " " + model.tags.joinToString(" "))
+        .contains("coder", ignoreCase = true)
+
+private fun remoteLooksSmall(model: RemoteModel): Boolean {
+    val text = (model.repoId.toString() + " " + model.tags.joinToString(" ")).lowercase(Locale.ROOT)
+    return "small" in text || Regex("""(?:^|[^0-9])(?:0\.5|1|1\.5|2|3)b(?:[^a-z]|$)""").containsMatchIn(text)
+}
+
+private fun sourceName(type: SourceType): String =
+    if (type == SourceType.HUGGING_FACE) "Hugging Face" else "ModelScope"
+
+internal fun formatBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unit = -1
+    do {
+        value /= 1024.0
+        unit++
+    } while (value >= 1024.0 && unit < units.lastIndex)
+    return String.format(Locale.US, "%.1f %s", value, units[unit])
+}
+
+private fun formatTokenCount(count: Int): String =
+    if (count >= 1000) "${count / 1000}k" else count.toString()
+
+private class PersistableOpenMultipleDocuments : ActivityResultContracts.OpenMultipleDocuments() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).addFlags(
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        )
+}

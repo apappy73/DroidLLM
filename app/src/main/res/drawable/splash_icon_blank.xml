@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The launching window of the Android 12+ system splash. It is fully transparent and paired with
+    `windowSplashScreenBackground` in Theme.DroidLlm, so the system splash contributes nothing but
+    the app's own colour and the Compose splash takes over with no visible hand-off.
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#00000000" />
+</shape>

@@ -1,7 +1,6 @@
 package com.droidllm.feature.chat
 
 import android.content.ContentResolver
-import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -123,6 +122,31 @@ class ChatViewModel(
         val conversationId = _state.value.conversationId
         if (conversationId != null) viewModelScope.launch { history.setModel(conversationId, id) }
         loadSelected()
+    }
+
+    /** Loads a model selected from the repository, including one already selected but unloaded. */
+    fun loadModel(id: Long) {
+        if (_state.value.selectedModelId != id) {
+            onModelSelected(id)
+        } else if (!_state.value.loaded && !_state.value.loading) {
+            loadSelected()
+        }
+    }
+
+    /**
+     * Releases an active session before the library removes its backing files. [after] runs only
+     * once the model is no longer held by the engine.
+     */
+    fun beforeRemovingModel(id: Long, after: () -> Unit) {
+        if (_state.value.selectedModelId != id) {
+            after()
+            return
+        }
+        viewModelScope.launch {
+            unloadInternal()
+            _state.update { it.copy(selectedModelId = null) }
+            after()
+        }
     }
 
     /** Loads (or reloads) the selected model on the engine its plan routes to. */
@@ -272,26 +296,6 @@ class ChatViewModel(
         _state.update { it.copy(attachments = it.attachments.filterIndexed { i, _ -> i != index }) }
 
     fun clearError() = _state.update { it.copy(error = null) }
-
-    /**
-     * Imports picked `.gguf` files into the library (`docs/06-ux-flows.md` §3). The library keeps the
-     * `content://` URI rather than copying the file, so read access is persisted first; the model list
-     * then refreshes through [LocalModelRepository.observeAll].
-     */
-    fun importModels(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        viewModelScope.launch {
-            uris.forEach { uri ->
-                runCatching {
-                    resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            }
-            runCatching { localFiles.importAll(uris) }
-                .onFailure { failure ->
-                    _state.update { it.copy(error = "Import failed: ${failure.message}") }
-                }
-        }
-    }
 
     // --- history ---------------------------------------------------------------------------------
 

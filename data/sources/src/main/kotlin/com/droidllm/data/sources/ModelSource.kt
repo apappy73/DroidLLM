@@ -40,6 +40,14 @@ interface ModelSource {
     fun downloadUrl(repo: RepoId, file: RemoteFile, revision: String = "main"): String
 
     /**
+     * Headers the downloader must attach for this source to serve the file — e.g.
+     * `Authorization: Bearer …` for a gated Hugging Face repo, which answers 401/403 without it.
+     * [FileDownloader] merges them in; `Range`/`If-Range` remain its own business. Empty for sources
+     * that serve open files.
+     */
+    fun downloadHeaders(): Map<String, String> = emptyMap()
+
+    /**
      * The file's expected SHA-256, or `null` when the source does not expose one. The downloader
      * computes the hash while streaming and compares it before committing; a `null` here means that
      * single check has to be skipped (`docs/03-sources-and-store.md` §5).
@@ -51,6 +59,15 @@ interface ModelSource {
      * whether the download is gated and the licence must be accepted first (§8).
      */
     suspend fun license(repo: RepoId): License?
+
+    /**
+     * The repository's total size, for a source whose search response cannot carry one
+     * ([RemoteModel.sizeBytes]). Hugging Face's `/api/models` listing omits `usedStorage`, so this
+     * costs one request per repository; ModelScope reports `StorageSize` in the search itself and
+     * leaves this `null`. Callers treat it as best-effort and fill sizes in afterwards, so an
+     * implementation must **not** fail on a source that simply has nothing to report.
+     */
+    suspend fun sizeHint(repo: RepoId): Long? = null
 }
 
 /**
@@ -79,6 +96,13 @@ data class RemoteModel(
     val license: License? = null,
     /** `true` for gated repositories: the licence must be accepted before downloading. */
     val gated: Boolean = false,
+    /**
+     * The repository's **total** size in bytes, or `null` while unknown. This is not the size of the
+     * file that would end up on disk — a repository usually holds several quantisations — so the UI
+     * labels it as a total. ModelScope reports it in the search itself; Hugging Face does not, and
+     * needs the extra request [ModelSource.sizeHint] makes.
+     */
+    val sizeBytes: Long? = null,
 )
 
 /**

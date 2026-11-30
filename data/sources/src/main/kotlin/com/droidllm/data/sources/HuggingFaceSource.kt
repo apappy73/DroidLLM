@@ -75,6 +75,10 @@ class HuggingFaceSource(
             .build()
             .toString()
 
+    /** A gated repo's `/resolve` URL answers 401/403 unless the token rides along on the transfer. */
+    override fun downloadHeaders(): Map<String, String> =
+        token()?.takeIf { it.isNotBlank() }?.let { mapOf(AUTHORIZATION to "Bearer $it") }.orEmpty()
+
     override suspend fun resolveSha256(repo: RepoId, file: RemoteFile): String? {
         file.sha256?.let { return it }
         return withContext(Dispatchers.IO) { linkedEtag(downloadUrl(repo, file)) }
@@ -92,6 +96,13 @@ class HuggingFaceSource(
             url = info.cardData?.licenseLink,
             requiresAcceptance = gated,
         )
+    }
+
+    override suspend fun sizeHint(repo: RepoId): Long? = withContext(Dispatchers.IO) {
+        val info = json.decodeFromString<ModelInfoDto>(fetch(modelInfoUrl(repo)).body)
+        // `usedStorage` is the whole repository — every quantisation and the card — not the file a
+        // download would fetch, so callers present it as a total.
+        info.usedStorage?.takeIf { it > 0L }
     }
 
     // --- HTTP ----------------------------------------------------------------------------------
@@ -274,6 +285,8 @@ private data class LfsDto(
 private data class ModelInfoDto(
     val gated: JsonElement? = null,
     val cardData: CardDataDto? = null,
+    /** Total bytes the repository occupies; the search listing does not expose it. */
+    @SerialName("usedStorage") val usedStorage: Long? = null,
 )
 
 @Serializable

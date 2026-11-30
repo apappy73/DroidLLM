@@ -2,16 +2,30 @@ package com.droidllm.app
 
 import android.content.Context
 import com.droidllm.core.model.DeviceProfile
+import com.droidllm.core.model.SourceType
+import com.droidllm.data.sources.FileDownloader
+import com.droidllm.data.sources.HuggingFaceSource
 import com.droidllm.data.sources.LocalFileSource
+import com.droidllm.data.sources.ModelScopeSource
+import com.droidllm.data.sources.ModelSource
+import com.droidllm.data.store.AppSettingsRepository
 import com.droidllm.data.store.ChatHistoryRepository
 import com.droidllm.data.store.DroidLlmDatabase
 import com.droidllm.data.store.LocalModelRepository
 import com.droidllm.data.store.RuntimeSettingsRepository
+import com.droidllm.data.store.StorageMaintenance
 import com.droidllm.engine.impl.AndroidModelFileLocator
 import com.droidllm.engine.impl.TextEngine
 import com.droidllm.engine.impl.VisionEngine
 import com.droidllm.feature.chat.EngineSet
 import java.io.File
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 /**
  * The app's manual dependency graph (`docs/00-architecture.md` §2, decision: no DI framework).
@@ -30,6 +44,47 @@ class AppContainer(private val context: Context) {
 
     val runtimeSettings: RuntimeSettingsRepository by lazy { RuntimeSettingsRepository(database) }
 
+    val appSettings: AppSettingsRepository by lazy { AppSettingsRepository(database) }
+
+    val storageMaintenance: StorageMaintenance by lazy { StorageMaintenance.create(database) }
+
+    val modelDirectory: File by lazy { File(context.filesDir, "models") }
+
+    /** App-lifetime scope for background work that is not tied to a screen. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * The Hugging Face token, mirrored from storage. The source asks for it synchronously on every
+     * request, so it cannot read the database itself; [scope] keeps it current instead, which is why
+     * a token saved in Settings takes effect without rebuilding the source.
+     */
+    @Volatile
+    private var hfToken: String? = null
+
+    init {
+        scope.launch {
+            appSettings.observe().collect { settings ->
+                hfToken = settings.hfToken?.takeIf(String::isNotBlank)
+            }
+        }
+    }
+
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    val modelSources: Map<SourceType, ModelSource> by lazy {
+        mapOf(
+            SourceType.HUGGING_FACE to HuggingFaceSource(http, token = { hfToken }),
+            SourceType.MODEL_SCOPE to ModelScopeSource(http),
+        )
+    }
+
+    val downloader: FileDownloader by lazy { FileDownloader(http, repository) }
+
     val localFiles: LocalFileSource by lazy {
         // An imported projector is copied into app-private storage, because `mtmd` opens the mmproj
         // by path and a picked content URI has no path the app's uid may open.
@@ -37,6 +92,7 @@ class AppContainer(private val context: Context) {
             repository = repository,
             resolver = context.contentResolver,
             projectorDirectory = File(context.filesDir, "projectors"),
+            managedModelDirectory = modelDirectory,
         )
     }
 

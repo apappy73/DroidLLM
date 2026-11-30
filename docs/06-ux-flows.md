@@ -1,6 +1,6 @@
 # 06 — UX Flows
 
-**Status:** draft for review · **Modules:** `:feature:browser`, `:feature:library`, `:feature:chat`
+**Status:** Slice 3 in progress · **Modules:** `:feature:library`, `:feature:chat`
 
 The guiding rule: **the user picks a model, never an engine.** Everything about quantization, forks,
 and projectors is either automatic or surfaced as plain-language guidance.
@@ -11,22 +11,46 @@ and projectors is either automatic or surfaced as plain-language guidance.
 
 | Screen | Purpose |
 |---|---|
-| **Browser** | Search/browse HF & ModelScope; source switcher; license display |
+| **Splash** | Designer mark, wordmark and tagline, with a **Get started** button pinned to the bottom; stays until tapped |
+| **Model Repository** | Search HF & ModelScope, filter local/remote models, import files, load or remove models |
+| **Storage Manager** | Actual model/database/cache usage, model removal, RAM release, database vacuum |
 | **Model detail** | Size, quant, architecture, vision badge, **estimated RAM**, download/import action |
-| **Library** | Local models, import, projector pairing, storage management |
 | **Chat** | Multi-turn conversation, streaming output, history drawer, images, personas, sampler controls |
 | **Runtime settings** | Load-time knobs: decode threads, context window (applying reloads the model) |
 | **Context inspector** | How full the loaded model's context window is, from the engine's last run |
-| **Settings** | `HF_TOKEN`, source preference, Wi-Fi-only, preset defaults |
+| **Settings** | Hugging Face access token (`HF_TOKEN`); source preference, Wi-Fi-only, preset defaults planned |
+
+Every screen draws edge-to-edge (`targetSdk 35`). The chat surface inherits its insets from Material 3
+`Scaffold`; the library surfaces — `ModelRepositoryScreen`, `StorageManagerScreen`, `SettingsScreen` —
+apply `WindowInsets.systemBars` themselves so the top bar clears the status bar and the last row
+clears the navigation bar.
+
+The launch surface is a Compose overlay (`:app:ui/SplashScreen`) drawn on the app's deep-navy colour
+over the already-built navigation graph. It shows the designer's transparent mark
+(`res/drawable-nodpi/splash_logo.png`), the wordmark and the tagline, and a **Get started** button
+above the navigation bar. There is no timer: the splash stays up until the user taps the button, then
+fades into the app (`MainActivity`, dismissal kept in `rememberSaveable` across a rotation).
+
+The Android 12+ **system** splash is suppressed so the Compose splash is the only launch screen:
+`Theme.DroidLlm` sets `windowSplashScreenBackground` to the same navy, points
+`windowSplashScreenAnimatedIcon` at a fully transparent drawable (`res/drawable/splash_icon_blank`),
+and shortens `windowSplashScreenAnimationDuration` to `0`. The system therefore contributes nothing
+but the app's colour — no white flash and no stray launcher icon.
 
 ## 2. Browse & download
 
-1. Search or browse a source; results show a **vision badge** and estimated RAM.
+1. Search a selected source (Hugging Face or ModelScope); repository results show source tags and, once
+   files are listed, the GGUF size and an estimated memory requirement. Each available row also shows
+   the **repository total** (`≈ X GB total`) — the whole repo, every quantisation included, not the
+   file a download would fetch. ModelScope reports it in the search itself; Hugging Face does not, so
+   those rows fill in a moment later as a bounded background lookup answers (four at a time,
+   `LibraryViewModel.fillSizes`).
 2. Opening a model lists its `.gguf` files with quant labels and sizes.
    - If the model is a **vision LM**, its sibling `mmproj` files are listed and **preselected**
      ([03-sources-and-store.md §6](./03-sources-and-store.md)).
 3. Download runs in the foreground service with progress; **license acceptance gates the start** for
-   gated repos.
+   gated repos. A gated Hugging Face repo answers 401/403 without a token, so the start is blocked
+   until one is saved in **Settings**; the file dialog offers **Add token in Settings** as the action.
 4. On completion the file is parsed; if it needs a projector that is missing → inline
    `E_MISSING_PROJECTOR` guidance with the matching file offered.
 
@@ -39,6 +63,17 @@ and projectors is either automatic or surfaced as plain-language guidance.
    - **Projector**: prompt to pair with a compatible LM already in the library.
    - **Split part**: offer to add the remaining parts; show completion status.
 3. Invalid/corrupt files show a specific parse error ([01-gguf-parser.md §7](./01-gguf-parser.md)).
+
+The Model Repository screen is the single entry point for remote search, local import, installed
+models, and Storage Manager. The Storage Manager's model total is derived from stored model-file
+sizes; database usage includes SQLite sidecars, and cache usage is measured from the app cache
+directory. The current inference KV cache is RAM-only, so **Clear KV cache** unloads the active model
+session instead of deleting a fictitious disk cache. Database vacuum preserves all records.
+
+Removing an installed model is offered on the repository row itself, beside **Load**, and in the
+Storage Manager; both raise the same confirmation (`RemoveModelDialog`). An app-managed download is
+deleted with it, while a file the user imported is only dropped from the library, leaving the
+original untouched. A model that is still downloading must finish first.
 
 ## 4. Chat
 
@@ -82,8 +117,17 @@ and projectors is either automatic or surfaced as plain-language guidance.
 | Missing projector | "This vision model needs its projector file." | Download sibling `mmproj` |
 | Not enough memory | "Not enough memory to load this model (~X GB needed)." | Suggest smaller quant/model |
 | Unknown quantization | "Unrecognized quantization; it may not load." | Warn, allow try |
+| Gated repo refused download (401/403) | "The source refused the download. If this model is gated, add a valid Hugging Face token in Settings and accept its licence on huggingface.co." | Open Settings |
+| Search or file listing failed (401/403) | "Couldn't search <source>. The source refused the request. If this model is gated, add a valid Hugging Face token in Settings." | Open Settings |
+| Search or file listing failed (other status) | "Couldn't search <source>. The source is not answering right now. Try again in a moment." | Retry |
+| Search or file listing failed (no connection) | "Couldn't search <source>. Check your connection and try again." | Retry |
+| Source response could not be decoded | "Couldn't search <source>. The source sent a response that could not be read. Try again." | Retry |
 
-Never show a raw OOM or a native stack trace.
+Never show a raw OOM or a native stack trace. The same rule covers a parser failure: a
+`SerializationException` reads as "Unexpected JSON token at offset 49164 … Expected start of the
+array '[', but had 'n' instead at path: `$.Data.Model.Models[6].Tasks`", which names no problem the
+user can act on. `LibraryViewModel.sourceFailureReason` replaces it, and the underlying tolerance for
+a `null` list belongs in the source (`docs/03-sources-and-store.md` §3).
 
 ## 6. First run & permissions
 
