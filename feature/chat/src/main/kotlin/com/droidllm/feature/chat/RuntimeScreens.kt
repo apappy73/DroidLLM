@@ -114,6 +114,20 @@ fun RuntimeSettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
             )
 
+            // Plain notice when the device is held back for heat or battery (§4.3 C3), so a slower
+            // reply is explained rather than mysterious.
+            state.thermalNotice?.let { notice ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text("Running reduced", style = MaterialTheme.typography.titleSmall)
+                        Text(notice, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),

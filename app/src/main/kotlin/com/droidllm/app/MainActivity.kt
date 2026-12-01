@@ -78,7 +78,9 @@ private fun DroidLlmNav(container: AppContainer) {
         runtime = container.runtimeSettings,
         localFiles = container.localFiles,
         engines = container.engines,
+        appSettings = container.appSettings,
         device = container::device,
+        thermalMonitor = container.thermalMonitor,
     )
     val chatState = chat.state.collectAsStateWithLifecycle().value
     val library = rememberLibraryViewModel(
@@ -128,6 +130,7 @@ private fun DroidLlmNav(container: AppContainer) {
                 isModelLoaded = chatState.loaded,
                 onBack = { navController.popBackStack() },
                 onBeforeRemove = chat::beforeRemovingModel,
+                onBeforeExport = chat::beforeRemovingModel,
                 onClearKvCache = chat::unload,
             )
         }

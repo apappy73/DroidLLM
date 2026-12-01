@@ -13,6 +13,8 @@ data class AppSettingsEntity(
     val hfToken: String?,
     /** `null` on rows written before `MIGRATION_6_7`, read back as `false` ("off"). */
     val wifiOnly: Boolean?,
+    /** `null` on rows written before `MIGRATION_7_8`, read back as `false` ("off"). */
+    val readAloud: Boolean?,
 ) {
     companion object {
         /** The only valid key; `@Upsert` on this id keeps the table at one row. */

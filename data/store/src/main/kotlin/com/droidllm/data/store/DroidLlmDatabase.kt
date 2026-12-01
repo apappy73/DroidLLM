@@ -24,7 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RuntimeSettingsEntity::class,
         AppSettingsEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class DroidLlmDatabase : RoomDatabase() {
@@ -130,6 +130,17 @@ abstract class DroidLlmDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the "read replies aloud" preference to the app-settings row
+         * (`docs/08-improvement-plan.md` §4.1 C1). The column is nullable: an existing row reads
+         * back as `null`, which is "off", so an upgrade never starts speaking unprompted.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `app_settings` ADD COLUMN `readAloud` INTEGER")
+            }
+        }
+
         fun create(context: Context): DroidLlmDatabase =
             Room.databaseBuilder(context.applicationContext, DroidLlmDatabase::class.java, NAME)
                 .addMigrations(
@@ -139,6 +150,7 @@ abstract class DroidLlmDatabase : RoomDatabase() {
                     MIGRATION_4_5,
                     MIGRATION_5_6,
                     MIGRATION_6_7,
+                    MIGRATION_7_8,
                 )
                 .build()
     }

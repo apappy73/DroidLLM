@@ -77,6 +77,17 @@ class AppSettingsRepositoryTest {
     }
 
     @Test
+    fun `read-aloud defaults to off and round-trips`() = runTest {
+        assertFalse(repository.observe().first().readAloud)
+
+        repository.save(AppSettings(readAloud = true))
+        assertTrue(repository.observe().first().readAloud)
+
+        repository.save(AppSettings(readAloud = false))
+        assertFalse(repository.observe().first().readAloud)
+    }
+
+    @Test
     fun `saving the token leaves the wifi-only preference alone`() = runTest {
         repository.save(AppSettings(wifiOnly = true))
 

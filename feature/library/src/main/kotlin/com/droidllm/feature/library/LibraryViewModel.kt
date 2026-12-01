@@ -103,9 +103,16 @@ data class LibraryUiState(
     val hfToken: String? = null,
     /** The saved "download over Wi-Fi only" preference (`docs/08-improvement-plan.md` §3.3 B9). */
     val wifiOnly: Boolean = false,
+    /** The saved "read replies aloud" preference (`docs/08-improvement-plan.md` §4.1 C1). */
+    val readAloud: Boolean = false,
     val downloads: Map<Long, DownloadProgress> = emptyMap(),
     val importing: Boolean = false,
     val maintenanceBusy: Boolean = false,
+    /**
+     * The model whose files are being copied out by Export/Move, or `null`
+     * (`docs/08-improvement-plan.md` §4.2 C2); the row shows progress and its actions are disabled.
+     */
+    val exportingId: Long? = null,
     val storageUsage: StorageUsage = StorageUsage(),
     val error: String? = null,
     val notice: String? = null,
@@ -155,6 +162,7 @@ class LibraryViewModel(
                     it.copy(
                         hfToken = settings.hfToken?.takeIf(String::isNotBlank),
                         wifiOnly = settings.wifiOnly,
+                        readAloud = settings.readAloud,
                     )
                 }
             }
@@ -201,6 +209,20 @@ class LibraryViewModel(
         viewModelScope.launch {
             try {
                 appSettings.save(appSettings.current().copy(wifiOnly = enabled))
+            } catch (failure: Exception) {
+                _state.update { it.copy(error = "Couldn't save the setting: ${failure.message.orEmpty()}") }
+            }
+        }
+    }
+
+    /**
+     * Turns "read replies aloud" on or off (`docs/08-improvement-plan.md` §4.1 C1). The chat screen
+     * reads it back through its own settings flow, so a toggle takes effect on the next reply.
+     */
+    fun setReadAloud(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                appSettings.save(appSettings.current().copy(readAloud = enabled))
             } catch (failure: Exception) {
                 _state.update { it.copy(error = "Couldn't save the setting: ${failure.message.orEmpty()}") }
             }
@@ -787,6 +809,43 @@ class LibraryViewModel(
                 }
             } catch (failure: Exception) {
                 _state.update { it.copy(error = failure.message ?: "Couldn't remove this model.") }
+            }
+            refreshStorage()
+        }
+    }
+
+    /**
+     * Copies a model's files into the folder behind [destination] (`docs/08-improvement-plan.md`
+     * §4.2 C2). With [move] the app-owned originals and the model row are deleted once every file
+     * has landed, so the model leaves the library. The caller unloads a loaded model first.
+     */
+    fun exportModel(id: Long, destination: Uri, move: Boolean) {
+        val verb = if (move) "move" else "export"
+        viewModelScope.launch {
+            _state.update { it.copy(exportingId = id, error = null, notice = null) }
+            // Keep the grant for the copy (and past it, on devices that allow persisting it); the
+            // copy starts from this same session either way.
+            runCatching {
+                resolver.takePersistableUriPermission(
+                    destination,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            try {
+                val count = localFiles.exportTo(id, destination, move)
+                val files = "$count file${if (count == 1) "" else "s"}"
+                _state.update {
+                    it.copy(
+                        exportingId = null,
+                        notice = if (move) "Moved $files out of the library." else "Exported $files.",
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _state.update {
+                    it.copy(exportingId = null, error = "Couldn't $verb this model: ${failure.message.orEmpty()}")
+                }
             }
             refreshStorage()
         }

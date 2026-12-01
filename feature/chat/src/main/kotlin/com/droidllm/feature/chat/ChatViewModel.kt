@@ -1,6 +1,7 @@
 package com.droidllm.feature.chat
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -16,7 +17,9 @@ import com.droidllm.core.model.MessageRole
 import com.droidllm.core.model.ModelRouter
 import com.droidllm.core.model.RouteRequest
 import com.droidllm.core.model.RuntimeSettings
+import com.droidllm.core.model.ThermalPressure
 import com.droidllm.data.sources.LocalFileSource
+import com.droidllm.data.store.AppSettingsRepository
 import com.droidllm.data.store.ChatHistoryRepository
 import com.droidllm.data.store.LocalModelRepository
 import com.droidllm.data.store.RuntimeSettingsRepository
@@ -52,6 +55,9 @@ class EngineSet(
 /** Longest generated title taken from a first message before it is cut with an ellipsis. */
 private const val TITLE_MAX_LENGTH = 40
 
+/** Decode threads a warmed-up or power-strapped device is held to until it recovers (`§4.3 C3`). */
+private const val THROTTLED_DECODE_THREADS = 4
+
 /**
  * Drives one chat (`docs/06-ux-flows.md` §4): pick a library model, route it, load it on the right
  * engine, stream a reply, and expose the vision/sampler controls.
@@ -65,18 +71,28 @@ private const val TITLE_MAX_LENGTH = 40
  * that can execute the plan.
  */
 class ChatViewModel(
+    context: Context,
     private val repository: LocalModelRepository,
     private val history: ChatHistoryRepository,
     private val runtime: RuntimeSettingsRepository,
     private val localFiles: LocalFileSource,
     private val resolver: ContentResolver,
     private val engines: EngineSet,
+    private val appSettings: AppSettingsRepository,
     /** Read per load so the router sees the device's RAM as it is now, not as it was at startup. */
     private val device: () -> DeviceProfile,
+    /** Watches device heat and battery so later loads can run with fewer threads (§4.3 C3). */
+    private val thermalMonitor: ThermalMonitor,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
+
+    /** Reads replies aloud on request (`docs/08-improvement-plan.md` §4.1 C1); engine is lazy. */
+    private val speech = SpeechController(context)
+
+    /** The latest thermal/battery reading; read at load time to decide how many decode threads to use. */
+    private var pressure = ThermalPressure()
 
     private var loadedModel: LoadedModel? = null
     private var activeEngine: InferenceEngine? = null
@@ -113,6 +129,13 @@ class ChatViewModel(
         viewModelScope.launch {
             runtime.observe().collect { settings -> _state.update { it.copy(runtime = settings) } }
         }
+        // The read-aloud preference lives in Settings; mirror it so a finished reply can be spoken
+        // without the chat screen having to reach into the library flow (`docs/08-improvement-plan.md` §4.1 C1).
+        viewModelScope.launch {
+            appSettings.observe().collect { settings ->
+                _state.update { it.copy(readAloud = settings.readAloud) }
+            }
+        }
         // Fill the acceleration ladder once at startup, so the runtime screen knows what to offer
         // before anything is loaded (`docs/08-improvement-plan.md` §2 A3).
         viewModelScope.launch {
@@ -122,6 +145,14 @@ class ChatViewModel(
                     hasGpuBackend = profile.hasGpuAccelerator,
                     hasNpuBackend = profile.hasNpuAccelerator,
                 )
+            }
+        }
+        // Track device heat and battery, so a warm or power-strapped device slows down politely
+        // rather than being pushed (`docs/08-improvement-plan.md` §4.3 C3).
+        viewModelScope.launch {
+            thermalMonitor.pressure.collect { reading ->
+                pressure = reading
+                _state.update { it.copy(thermalNotice = reading.notice()) }
             }
         }
     }
@@ -201,12 +232,19 @@ class ChatViewModel(
             // what the router already judged this device can hold (docs/04-engine-api.md §5).
             val runtime = _state.value.runtime
             val effectiveContext = runtime.contextLength?.coerceAtMost(contextLength) ?: contextLength
+            // If the device is hot or low on battery, hold decode threads back so it isn't pushed
+            // (`docs/08-improvement-plan.md` §4.3 C3); this never raises the user's own limit.
+            val effectiveThreads = if (pressure.throttled) {
+                minOf(runtime.nThreads ?: THROTTLED_DECODE_THREADS, THROTTLED_DECODE_THREADS)
+            } else {
+                runtime.nThreads
+            }
             try {
                 val loaded = engine.load(
                     plan = plan,
                     params = LoadParams(
                         contextLength = effectiveContext,
-                        nThreads = runtime.nThreads,
+                        nThreads = effectiveThreads,
                         nGpuLayers = runtime.gpuLayerCount(profile),
                         imageMaxTokens = _state.value.imageMaxTokens,
                     ),
@@ -246,6 +284,7 @@ class ChatViewModel(
     private suspend fun unloadInternal() {
         generateJob?.cancel()
         generateJob = null
+        speech.stop()
         val engine = activeEngine
         val loaded = loadedModel
         loadedModel = null
@@ -260,6 +299,7 @@ class ChatViewModel(
                 projectorLoaded = false,
                 generating = false,
                 contextLength = 0,
+                speakingMessageId = null,
             )
         }
     }
@@ -319,27 +359,66 @@ class ChatViewModel(
 
     fun clearError() = _state.update { it.copy(error = null) }
 
+    // --- read aloud ------------------------------------------------------------------------------
+
+    /**
+     * Reads the assistant turn at [index] aloud (`docs/08-improvement-plan.md` §4.1 C1). Only the
+     * answer is spoken — the turn's reasoning and markdown are stripped by [SpeechController] — and a
+     * device with no speech engine is a clean no-op.
+     */
+    fun speakMessage(index: Int) {
+        val message = _state.value.messages.getOrNull(index) ?: return
+        if (message.role != MessageRole.ASSISTANT) return
+        speak(message)
+    }
+
+    /** Silences read-aloud and clears the per-message action. */
+    fun stopSpeaking() {
+        speech.stop()
+        _state.update { it.copy(speakingMessageId = null) }
+    }
+
+    private fun speak(message: ChatMessage) {
+        if (spokenSentences(message.text).isEmpty()) return
+        _state.update { it.copy(speakingMessageId = message.id) }
+        speech.speak(message.text) {
+            _state.update { current ->
+                if (current.speakingMessageId == message.id) current.copy(speakingMessageId = null) else current
+            }
+        }
+    }
+
+    override fun onCleared() {
+        // Releases the speech service rather than leaving it bound to a dead screen.
+        speech.shutdown()
+        super.onCleared()
+    }
+
     // --- history ---------------------------------------------------------------------------------
 
     fun onHistoryOpenChange(open: Boolean) = _state.update { it.copy(historyOpen = open) }
 
     /** Starts an empty chat; the row is written on the first send, so abandoned chats leave no trace. */
-    fun newConversation() = _state.update {
-        it.copy(
-            conversationId = null,
-            messages = emptyList(),
-            input = "",
-            attachments = emptyList(),
-            editingMessageId = null,
-            stats = null,
-            error = null,
-            historyOpen = false,
-        )
+    fun newConversation() {
+        stopSpeaking()
+        _state.update {
+            it.copy(
+                conversationId = null,
+                messages = emptyList(),
+                input = "",
+                attachments = emptyList(),
+                editingMessageId = null,
+                stats = null,
+                error = null,
+                historyOpen = false,
+            )
+        }
     }
 
     /** Reopens a saved chat: its transcript, its persona and the model it was last sent with. */
     fun selectConversation(id: Long) {
         viewModelScope.launch {
+            stopSpeaking()
             val conversation = history.findConversation(id) ?: return@launch
             val messages = history.messages(id).map(ConversationMessage::toChatMessage)
             _state.update {
@@ -401,6 +480,8 @@ class ChatViewModel(
         val loaded = loadedModel
         val engine = activeEngine
         if (!snapshot.canSend || loaded == null || engine == null) return
+        // A new turn supersedes whatever was being read aloud.
+        stopSpeaking()
 
         val text = snapshot.input.trim()
         val attachments = snapshot.attachments
@@ -461,6 +542,7 @@ class ChatViewModel(
         val message = snapshot.messages.getOrNull(index) ?: return
         if (message.role != MessageRole.ASSISTANT) return
         val conversationId = snapshot.conversationId ?: return
+        stopSpeaking()
 
         viewModelScope.launch {
             history.deleteMessagesFrom(conversationId, message.id)
@@ -484,6 +566,7 @@ class ChatViewModel(
     }
 
     fun stop() {
+        stopSpeaking()
         loadedModel?.session?.cancel()
     }
 
@@ -546,6 +629,11 @@ class ChatViewModel(
                             )
                         }
                         saveAssistant(assistantId, assistantIndex)
+                        // Read the finished reply aloud when the preference is on
+                        // (`docs/08-improvement-plan.md` §4.1 C1).
+                        if (_state.value.readAloud) {
+                            _state.value.messages.getOrNull(assistantIndex)?.let(::speak)
+                        }
                     }
                     is GenerateEvent.Failed -> {
                         _state.update {
@@ -648,18 +736,42 @@ internal fun EngineError.userMessage(): String = when (this) {
     is EngineError.Unknown -> "Something went wrong: $message"
 }
 
+/**
+ * The plain note shown while the device is held back (`docs/08-improvement-plan.md` §4.3 C3), or
+ * `null` when it is running at full tilt.
+ */
+private fun ThermalPressure.notice(): String? = when {
+    !throttled -> null
+    state.throttled -> "The device is running warm, so replies may be slower until it cools down."
+    else -> "The battery is low, so replies may be slower to save power."
+}
+
 /** Manual-DI factory for [ChatViewModel], used by the app's container (`docs/00-architecture.md` §2). */
 class ChatViewModelFactory(
+    private val context: Context,
     private val repository: LocalModelRepository,
     private val history: ChatHistoryRepository,
     private val runtime: RuntimeSettingsRepository,
     private val localFiles: LocalFileSource,
     private val resolver: ContentResolver,
     private val engines: EngineSet,
+    private val appSettings: AppSettingsRepository,
     private val device: () -> DeviceProfile,
+    private val thermalMonitor: ThermalMonitor,
 ) : ViewModelProvider.Factory {
 
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T =
-        ChatViewModel(repository, history, runtime, localFiles, resolver, engines, device) as T
+        ChatViewModel(
+            context,
+            repository,
+            history,
+            runtime,
+            localFiles,
+            resolver,
+            engines,
+            appSettings,
+            device,
+            thermalMonitor,
+        ) as T
 }

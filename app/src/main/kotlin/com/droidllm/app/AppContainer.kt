@@ -18,6 +18,7 @@ import com.droidllm.engine.impl.AndroidModelFileLocator
 import com.droidllm.engine.impl.TextEngine
 import com.droidllm.engine.impl.VisionEngine
 import com.droidllm.feature.chat.EngineSet
+import com.droidllm.feature.chat.ThermalMonitor
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -106,4 +107,7 @@ class AppContainer(private val context: Context) {
 
     /** Read per load so the router sees current RAM, not the value captured at startup. */
     fun device(): DeviceProfile = AndroidDeviceProfile.read(context)
+
+    /** Watches thermal status and battery so the chat can throttle and explain itself (§4.3 C3). */
+    val thermalMonitor: ThermalMonitor by lazy { AndroidThermalMonitor(context) }
 }

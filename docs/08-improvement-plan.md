@@ -30,9 +30,9 @@ Every native item assumes the pinned PrismML build
 | B | B5 Multi-line composer | Compose | no | Done |
 | B | B8 Remote projector auto-pairing | Kotlin | no | Done |
 | B | B9 Download resilience (speed/ETA, Wi-Fi-only, disk check, pause/resume, resume-on-launch) | Kotlin + store | no | Done (§3.3) |
-| C | C1 Voice input + read-aloud | Compose | no | Not started |
-| C | C2 Model move / export (unload if loaded) | Kotlin | no | Not started |
-| C | C3 Thermal / battery awareness | Kotlin | no | Not started |
+| C | C1 Voice input + read-aloud | Compose | no | Done (§4.1) |
+| C | C2 Model move / export (unload if loaded) | Kotlin | no | Done (§4.2) |
+| C | C3 Thermal / battery awareness | Kotlin | no | Done (§4.3) |
 | D | D1 Memory-pressure handling (`ComponentCallbacks2`) | Kotlin + engine | no | Not started |
 | D | D2 Wire `enableThinking` | native | no | Not started |
 | D | D3 Emit `UnsupportedQuantization` | native | no | Not started |
@@ -265,6 +265,12 @@ Every native item assumes the pinned PrismML build
 - **Touches:** [ChatScreen.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatScreen.kt),
   [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt), small helper.
 - **Verify:** dictation inserts text; TTS speaks a reply; clean no-op where unsupported.
+- **Implemented.** The composer's mic button launches `RecognizerIntent.ACTION_RECOGNIZE_SPEECH` and
+  appends the transcript — a system activity, so no `RECORD_AUDIO` permission. Read-aloud is the
+  `app_settings.readAloud` preference (`MIGRATION_7_8`, nullable so an existing row reads back as
+  *off*), exposed as a Settings switch, and a per-message Speak/Stop action; a lean `SpeechController`
+  streams a reply sentence-by-sentence through `TextToSpeech` and is built lazily, so nothing is
+  allocated until a reply is actually spoken.
 
 ### 4.2 C2. Model move / export (unload when needed)
 
@@ -276,6 +282,14 @@ Every native item assumes the pinned PrismML build
   [StorageManagerScreen.kt](../feature/library/src/main/kotlin/com/droidllm/feature/library/StorageManagerScreen.kt),
   repository row, [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt).
 - **Verify:** export a loaded model → assert unload happened, file copied, model still loadable.
+- **Implemented.** Each library row gains **Export** and **Move**. The destination is a SAF *folder*
+  (`ActivityResultContracts.OpenDocumentTree`) rather than a single document, because a split model is
+  several shards that each need their own name; `LocalFileSource.exportTo` writes them with
+  `DocumentsContract.createDocument` + `openOutputStream`, stream-copying one MiB at a time. The row
+  is released first — the route reuses `ChatViewModel.beforeRemovingModel` — so an `mmap`'d model is
+  unloaded before its file is touched. **Move** deletes the app-owned originals and the row only after
+  every file has landed, so a copy that fails part-way leaves the library intact; a SAF-imported
+  document is never deleted (`docs/03-sources-and-store.md` §4).
 
 ### 4.3 C3. Thermal / battery awareness
 
@@ -285,6 +299,13 @@ Every native item assumes the pinned PrismML build
 - **Touches:** app-level monitor, [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt),
   [RuntimeScreens.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/RuntimeScreens.kt).
 - **Verify:** simulate a thermal callback → notice shown + threads reduced.
+- **Implemented.** `ThermalState` / `ThermalPressure` live in `:core:model`; the `ThermalMonitor`
+  interface in `:feature:chat` is implemented by `AndroidThermalMonitor` in `:app` (a
+  `PowerManager.addThermalStatusListener` for heat plus a sticky `ACTION_BATTERY_CHANGED` receiver for
+  the low-battery-unplugged flag), owned for the process lifetime by `AppContainer`. `ChatViewModel`
+  collects the reading, and while `throttled` it caps the decode threads of *subsequent* loads at a
+  small constant (never raising the user's own limit) and sets `ChatUiState.thermalNotice`, shown as a
+  plain "Running reduced" card on the runtime screen.
 
 ---
 

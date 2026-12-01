@@ -1,5 +1,10 @@
 package com.droidllm.feature.library
 
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,6 +54,7 @@ fun StorageManagerRoute(
     isModelLoaded: Boolean,
     onBack: () -> Unit,
     onBeforeRemove: (Long, () -> Unit) -> Unit,
+    onBeforeExport: (Long, () -> Unit) -> Unit,
     onClearKvCache: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -57,6 +63,9 @@ fun StorageManagerRoute(
         isModelLoaded = isModelLoaded,
         onBack = onBack,
         onRemoveModel = { id -> onBeforeRemove(id) { viewModel.removeModel(id) } },
+        onExportModel = { id, destination, move ->
+            onBeforeExport(id) { viewModel.exportModel(id, destination, move) }
+        },
         onClearKvCache = onClearKvCache,
         onVacuumDatabase = viewModel::vacuumDatabase,
         onDismissMessage = viewModel::dismissMessage,
@@ -69,13 +78,25 @@ fun StorageManagerScreen(
     isModelLoaded: Boolean,
     onBack: () -> Unit,
     onRemoveModel: (Long) -> Unit,
+    onExportModel: (Long, Uri, Boolean) -> Unit,
     onClearKvCache: () -> Unit,
     onVacuumDatabase: () -> Unit,
     onDismissMessage: () -> Unit,
 ) {
     var modelToRemove by remember { mutableStateOf<LocalModel?>(null) }
+    // The model and copy-vs-move choice waiting on the folder picker; `null` when no picker is open.
+    var pendingExport by remember { mutableStateOf<Pair<LocalModel, Boolean>?>(null) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
     var showVacuumConfirm by remember { mutableStateOf(false) }
+    val exportFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { destination ->
+        val request = pendingExport
+        pendingExport = null
+        if (destination != null && request != null) {
+            onExportModel(request.first.id, destination, request.second)
+        }
+    }
     val usage = state.storageUsage
     val total = usage.totalBytes
 
@@ -136,7 +157,20 @@ fun StorageManagerScreen(
                 ) {
                     state.models.forEachIndexed { index, model ->
                         if (index > 0) androidx.compose.material3.HorizontalDivider(color = PanelStroke)
-                        ModelStorageRow(model, onRemove = { modelToRemove = model })
+                        ModelStorageRow(
+                            model = model,
+                            exportBusy = state.exportingId == model.id,
+                            actionsEnabled = state.exportingId == null && model.state != ModelState.DOWNLOADING,
+                            onRemove = { modelToRemove = model },
+                            onExport = {
+                                pendingExport = model to false
+                                exportFolderPicker.launch(null)
+                            },
+                            onMove = {
+                                pendingExport = model to true
+                                exportFolderPicker.launch(null)
+                            },
+                        )
                     }
                 }
                 Text(
@@ -307,7 +341,14 @@ private fun UsageCard(usage: StorageUsage) {
 }
 
 @Composable
-private fun ModelStorageRow(model: LocalModel, onRemove: () -> Unit) {
+private fun ModelStorageRow(
+    model: LocalModel,
+    exportBusy: Boolean,
+    actionsEnabled: Boolean,
+    onRemove: () -> Unit,
+    onExport: () -> Unit,
+    onMove: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -347,11 +388,13 @@ private fun ModelStorageRow(model: LocalModel, onRemove: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
         ) {
-            SmallAction(
-                label = "Remove",
-                enabled = model.state != ModelState.DOWNLOADING,
-                onClick = onRemove,
-            )
+            if (exportBusy) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentBlue)
+            } else {
+                SmallAction(label = "Export", enabled = actionsEnabled, onClick = onExport)
+                SmallAction(label = "Move", enabled = actionsEnabled, onClick = onMove)
+            }
+            SmallAction(label = "Remove", enabled = actionsEnabled, onClick = onRemove)
         }
     }
 }

@@ -1,8 +1,11 @@
 package com.droidllm.feature.chat
 
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -74,6 +77,7 @@ import com.droidllm.core.model.Conversation
 import com.droidllm.core.model.DeviceProfile
 import com.droidllm.core.model.MessageRole
 import com.droidllm.data.sources.LocalFileSource
+import com.droidllm.data.store.AppSettingsRepository
 import com.droidllm.data.store.ChatHistoryRepository
 import com.droidllm.data.store.LocalModelRepository
 import com.droidllm.data.store.RuntimeSettingsRepository
@@ -101,18 +105,23 @@ fun rememberChatViewModel(
     runtime: RuntimeSettingsRepository,
     localFiles: LocalFileSource,
     engines: EngineSet,
+    appSettings: AppSettingsRepository,
     device: () -> DeviceProfile,
+    thermalMonitor: ThermalMonitor,
 ): ChatViewModel {
     val context = LocalContext.current.applicationContext
     return viewModel(
         factory = ChatViewModelFactory(
+            context = context,
             repository = repository,
             history = history,
             runtime = runtime,
             localFiles = localFiles,
             resolver = context.contentResolver,
             engines = engines,
+            appSettings = appSettings,
             device = device,
+            thermalMonitor = thermalMonitor,
         ),
     )
 }
@@ -156,6 +165,8 @@ fun ChatRoute(
         onDeleteConversation = viewModel::deleteConversation,
         onOpenRuntime = onOpenRuntime,
         onOpenContext = onOpenContext,
+        onSpeakMessage = viewModel::speakMessage,
+        onStopSpeaking = viewModel::stopSpeaking,
         onDismissError = viewModel::clearError,
     )
 }
@@ -187,6 +198,9 @@ fun ChatScreen(
     onDeleteConversation: (Long) -> Unit,
     onOpenRuntime: () -> Unit,
     onOpenContext: () -> Unit,
+    /** Reads the assistant turn at the given index aloud (`docs/08-improvement-plan.md` §4.1 C1). */
+    onSpeakMessage: (Int) -> Unit,
+    onStopSpeaking: () -> Unit,
     onDismissError: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -294,9 +308,12 @@ fun ChatScreen(
                     messages = state.messages,
                     canRetry = state.loaded && !state.generating,
                     canEdit = state.loaded && !state.generating,
+                    speakingMessageId = state.speakingMessageId,
                     onRetry = onRetry,
                     onEdit = onEditMessage,
                     onCopy = { clipboard.setText(AnnotatedString(it)) },
+                    onSpeak = onSpeakMessage,
+                    onStopSpeak = onStopSpeaking,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -776,9 +793,12 @@ private fun MessageList(
     messages: List<ChatMessage>,
     canRetry: Boolean,
     canEdit: Boolean,
+    speakingMessageId: Long?,
     onRetry: (Int) -> Unit,
     onEdit: (Int) -> Unit,
     onCopy: (String) -> Unit,
+    onSpeak: (Int) -> Unit,
+    onStopSpeak: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -797,9 +817,12 @@ private fun MessageList(
                 message = message,
                 canRetry = canRetry && message.role == MessageRole.ASSISTANT,
                 canEdit = canEdit && message.role == MessageRole.USER,
+                isSpeaking = message.id != 0L && message.id == speakingMessageId,
                 onRetry = { onRetry(index) },
                 onEdit = { onEdit(index) },
                 onCopy = onCopy,
+                onSpeak = { onSpeak(index) },
+                onStopSpeak = onStopSpeak,
             )
         }
         item(key = "chat-bottom-anchor") {
@@ -813,9 +836,13 @@ private fun MessageBubble(
     message: ChatMessage,
     canRetry: Boolean,
     canEdit: Boolean,
+    /** Whether this turn is the one currently being read aloud (`docs/08-improvement-plan.md` §4.1 C1). */
+    isSpeaking: Boolean,
     onRetry: () -> Unit,
     onEdit: () -> Unit,
     onCopy: (String) -> Unit,
+    onSpeak: () -> Unit,
+    onStopSpeak: () -> Unit,
 ) {
     val isUser = message.role == MessageRole.USER
     val visibleText = remember(message.text, isUser) {
@@ -924,8 +951,13 @@ private fun MessageBubble(
                                 ) { Text("Copy") }
                                 if (isUser) {
                                     if (canEdit) TextButton(onClick = onEdit) { Text("Edit") }
-                                } else if (canRetry) {
-                                    TextButton(onClick = onRetry) { Text("Retry") }
+                                } else {
+                                    if (visibleText.answer.isNotBlank()) {
+                                        TextButton(
+                                            onClick = if (isSpeaking) onStopSpeak else onSpeak,
+                                        ) { Text(if (isSpeaking) "Stop" else "Read aloud") }
+                                    }
+                                    if (canRetry) TextButton(onClick = onRetry) { Text("Retry") }
                                 }
                             }
                         }
@@ -1142,6 +1174,23 @@ private fun Composer(
     onStop: () -> Unit,
 ) {
     var attachMenu by remember { mutableStateOf(false) }
+    // Dictation through the system recogniser (`docs/08-improvement-plan.md` §4.1 C1). It runs as an
+    // activity, so the app needs no RECORD_AUDIO permission; `null` hides the mic where unsupported.
+    val context = LocalContext.current
+    val dictation = remember(context) { recogniserIntent(context) }
+    val dictate = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val spoken = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.trim()
+        if (!spoken.isNullOrEmpty()) {
+            val prefix = if (state.input.isBlank()) "" else " "
+            onInputChange(state.input + prefix + spoken)
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1212,6 +1261,14 @@ private fun Composer(
                     modifier = Modifier.size(42.dp),
                 ) {
                     Text("▧", style = MaterialTheme.typography.titleLarge)
+                }
+                if (dictation != null) {
+                    IconButton(
+                        onClick = { runCatching { dictate.launch(dictation) } },
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Text("🎤", style = MaterialTheme.typography.titleLarge)
+                    }
                 }
                 if (state.generating) {
                     Button(
@@ -1317,6 +1374,20 @@ private fun clipboardImageUri(context: Context): Uri? {
     val clip = clipboard.primaryClip ?: return null
     if (clip.itemCount == 0) return null
     return clip.getItemAt(0).uri
+}
+
+/**
+ * A dictation intent when the device has an activity that handles it, else `null`
+ * (`docs/08-improvement-plan.md` §4.1 C1). The recogniser runs as its own activity, so the app
+ * needs no microphone permission; where none is installed the mic button is simply not shown.
+ */
+private fun recogniserIntent(context: Context): Intent? {
+    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message")
+    }
+    val handlers = context.packageManager.queryIntentActivities(intent, 0)
+    return intent.takeIf { handlers.isNotEmpty() }
 }
 
 /** Warning copy (`docs/06-ux-flows.md` §5). */

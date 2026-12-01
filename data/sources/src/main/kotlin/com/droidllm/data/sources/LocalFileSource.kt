@@ -2,6 +2,7 @@ package com.droidllm.data.sources
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.droidllm.core.gguf.FileSource
 import com.droidllm.core.gguf.GgufParser
@@ -90,7 +91,66 @@ class LocalFileSource(
         require(model.state != ModelState.DOWNLOADING) {
             "Wait for this download to finish before removing the model."
         }
+        deleteManagedFiles(model.files)
+        repository.deleteById(modelId)
+        true
+    }
+
+    /**
+     * Copies every file of [modelId] into the folder behind [treeUri] — a SAF tree the user picked —
+     * returning how many files were written. This backs Storage Manager's **Export** and **Move**
+     * (`docs/08-improvement-plan.md` §4.2 C2).
+     *
+     * The destination is a *folder*, not a single document, because a model may be several shards:
+     * one name cannot cover them, so each file keeps its own name inside the chosen folder.
+     *
+     * [move] additionally deletes the app-owned originals and the model row once every file has been
+     * copied, so a move that fails part-way leaves the library intact rather than half-gone. As with
+     * [remove], only files the app owns are deleted — a SAF-imported document is left in place.
+     *
+     * The caller must have released any loaded model first (an `mmap` holds the file), by reusing the
+     * existing unload path.
+     */
+    suspend fun exportTo(modelId: Long, treeUri: Uri, move: Boolean): Int = withContext(Dispatchers.IO) {
+        val model = repository.findById(modelId) ?: error("This model is no longer in the library.")
+        require(model.state != ModelState.DOWNLOADING) {
+            "Wait for this download to finish before moving it."
+        }
+        require(model.files.isNotEmpty()) { "This model has no files to copy." }
+        // `OpenDocumentTree` hands back a *tree* URI, but a new document is created inside a
+        // *document* URI — the tree's own root document. Passing the tree URI straight to
+        // `createDocument` makes the provider reject it, so resolve the root document first.
+        val parent = DocumentsContract.buildDocumentUriUsingTree(
+            treeUri,
+            DocumentsContract.getTreeDocumentId(treeUri),
+        )
         model.files.forEach { file ->
+            val name = file.fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { UNKNOWN_FILE_NAME }
+            val document = DocumentsContract.createDocument(resolver, parent, COPY_MIME_TYPE, name)
+                ?: error("The chosen folder can't be written to.")
+            openSource(Uri.parse(file.localPath)).use { source ->
+                val output = resolver.openOutputStream(document)
+                    ?: error("The chosen folder can't be written to.")
+                output.use { stream ->
+                    var offset = 0L
+                    while (offset < source.size) {
+                        val length = minOf(COPY_CHUNK_BYTES, source.size - offset).toInt()
+                        stream.write(source.read(offset, length))
+                        offset += length
+                    }
+                }
+            }
+        }
+        if (move) {
+            deleteManagedFiles(model.files)
+            repository.deleteById(modelId)
+        }
+        model.files.size
+    }
+
+    /** Deletes only the app-owned files of [files]; a SAF-imported document is never touched. */
+    private fun deleteManagedFiles(files: List<ModelFile>) {
+        files.forEach { file ->
             val uri = Uri.parse(file.localPath)
             if (uri.scheme == null) {
                 val path = uri.path ?: return@forEach
@@ -98,8 +158,6 @@ class LocalFileSource(
                 deleteIfManaged(File("$path.part"))
             }
         }
-        repository.deleteById(modelId)
-        true
     }
 
     /**
@@ -248,5 +306,8 @@ class LocalFileSource(
 
         /** Copy chunk; one MiB keeps the copy's peak memory small on a multi-hundred-megabyte file. */
         const val COPY_CHUNK_BYTES = 1024L * 1024L
+
+        /** MIME type written for an exported model document; GGUF has no registered type. */
+        const val COPY_MIME_TYPE = "application/octet-stream"
     }
 }

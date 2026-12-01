@@ -51,6 +51,7 @@ fun SettingsRoute(viewModel: LibraryViewModel, onBack: () -> Unit) {
         onBack = onBack,
         onSaveToken = viewModel::saveHfToken,
         onWifiOnlyChange = viewModel::setWifiOnly,
+        onReadAloudChange = viewModel::setReadAloud,
         onDismissMessage = viewModel::dismissMessage,
     )
 }
@@ -62,6 +63,8 @@ fun SettingsScreen(
     onSaveToken: (String?) -> Unit,
     /** Turns the Wi-Fi-only download gate on or off (`docs/08-improvement-plan.md` §3.3 B9). */
     onWifiOnlyChange: (Boolean) -> Unit,
+    /** Turns "read replies aloud" on or off (`docs/08-improvement-plan.md` §4.1 C1). */
+    onReadAloudChange: (Boolean) -> Unit,
     onDismissMessage: () -> Unit,
 ) {
     // A local draft seeded from the saved token, so typing never rewrites stored state.
@@ -185,6 +188,41 @@ fun SettingsScreen(
                     Switch(
                         checked = state.wifiOnly,
                         onCheckedChange = onWifiOnlyChange,
+                        colors = SwitchDefaults.colors(checkedTrackColor = AccentMint),
+                    )
+                }
+            }
+
+            SectionLabel("Reading aloud", null)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(PanelBackground)
+                    .border(1.dp, PanelStroke, RoundedCornerShape(17.dp))
+                    .padding(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            "Read replies aloud",
+                            color = PrimaryText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Speak each finished answer using your device's built-in voice. Uses no " +
+                                "extra storage and stays silent where speech is not installed.",
+                            color = MutedText,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = state.readAloud,
+                        onCheckedChange = onReadAloudChange,
                         colors = SwitchDefaults.colors(checkedTrackColor = AccentMint),
                     )
                 }

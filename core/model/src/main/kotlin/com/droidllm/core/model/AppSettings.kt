@@ -17,4 +17,10 @@ data class AppSettings(
      * `false` — the user opts in.
      */
     val wifiOnly: Boolean = false,
+    /**
+     * When `true`, a finished reply is read aloud through the platform text-to-speech engine
+     * (`docs/08-improvement-plan.md` §4.1 C1). Off by default: speaking unprompted would be
+     * intrusive, and the user opts in.
+     */
+    val readAloud: Boolean = false,
 )

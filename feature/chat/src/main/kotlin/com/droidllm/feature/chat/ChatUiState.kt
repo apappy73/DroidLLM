@@ -121,6 +121,19 @@ data class ChatUiState(
     val lastGeneratedTokens: Int = 0,
     /** Decode speed of the last run, in tokens/second; `null` until something has generated. */
     val tokensPerSec: Double? = null,
+    /**
+     * Whether finished replies are read aloud, mirrored from the saved preference
+     * (`docs/08-improvement-plan.md` §4.1 C1). Edited in Settings, not here.
+     */
+    val readAloud: Boolean = false,
+    /** The assistant turn being read aloud, or `null`; drives the per-message Speak/Stop action. */
+    val speakingMessageId: Long? = null,
+    /**
+     * A plain note shown when the device is too warm or the battery too low to run at full tilt, so
+     * subsequent loads use fewer threads (`docs/08-improvement-plan.md` §4.3 C3). `null` when nothing
+     * is limiting.
+     */
+    val thermalNotice: String? = null,
 ) {
     val selectedModel: LocalModel? get() = models.firstOrNull { it.id == selectedModelId }
 
