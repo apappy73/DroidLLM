@@ -13,6 +13,10 @@ interface AppSettingsDao {
     @Query("SELECT * FROM app_settings WHERE id = 1")
     fun observe(): Flow<AppSettingsEntity?>
 
+    /** The saved row read once, for a caller that needs the value before the flow emits. */
+    @Query("SELECT * FROM app_settings WHERE id = 1")
+    suspend fun find(): AppSettingsEntity?
+
     @Upsert
     suspend fun upsert(entity: AppSettingsEntity)
 }

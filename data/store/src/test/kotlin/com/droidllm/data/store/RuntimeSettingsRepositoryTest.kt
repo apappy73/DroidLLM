@@ -3,12 +3,15 @@ package com.droidllm.data.store
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.droidllm.core.model.AccelerationMode
 import com.droidllm.core.model.RuntimeSettings
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,15 +45,31 @@ class RuntimeSettingsRepositoryTest {
 
     @Test
     fun `save round-trips and stays a single row`() = runTest {
-        repository.save(RuntimeSettings(nThreads = 6, contextLength = 8192))
+        repository.save(
+            RuntimeSettings(
+                nThreads = 6,
+                contextLength = 8192,
+                acceleration = AccelerationMode.GPU,
+                experimentalVulkan = true,
+                gpuLayers = 24,
+            ),
+        )
         val stored = repository.observe().first()
         assertEquals(6, stored.nThreads)
         assertEquals(8192, stored.contextLength)
+        assertEquals(AccelerationMode.GPU, stored.acceleration)
+        assertTrue(stored.experimentalVulkan)
+        assertEquals(24, stored.gpuLayers)
 
         // A second save overwrites the same row rather than adding one.
         repository.save(RuntimeSettings(nThreads = null, contextLength = null))
         val reset = repository.observe().first()
         assertNull(reset.nThreads)
         assertNull(reset.contextLength)
+        // Acceleration is non-null and defaults back to AUTO when the row omits it, and the
+        // experimental toggle defaults back to off.
+        assertEquals(AccelerationMode.AUTO, reset.acceleration)
+        assertFalse(reset.experimentalVulkan)
+        assertNull(reset.gpuLayers)
     }
 }

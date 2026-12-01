@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.IBinder
+import android.os.SystemClock
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -36,8 +37,8 @@ import kotlinx.coroutines.sync.withLock
  * 1. promotes itself to the foreground so the process is not killed mid-transfer,
  * 2. runs queued transfers **one at a time** — network and storage are shared, and a phone gains
  *    nothing from concurrent transfers until parallel ranges exist, and
- * 3. mirrors progress into the notification and offers a **cancel** action that stops a transfer
- *    while leaving it resumable.
+ * 3. mirrors progress — bytes, rate and time left — into the notification and offers a **pause**
+ *    action that stops a transfer while leaving it resumable.
  *
  * Losing the service is safe: the `.part` file and the job row survive, so a later [start] carrying
  * the same [DownloadRequest.jobId] resumes where it stopped (`START_NOT_STICKY` — no silent restart).
@@ -52,8 +53,14 @@ class DownloadService : Service() {
     private val transfers = Mutex()
     /** How many requests are queued or running; the service stops when it reaches zero. */
     private val inFlight = AtomicInteger(0)
-    /** The coroutine running each request, so a cancel action can target the right transfer. */
-    private val jobs = ConcurrentHashMap<DownloadRequest, Job>()
+    /** The coroutine running each request, keyed by model, so a pause action can target it. */
+    private val jobs = ConcurrentHashMap<Long, Job>()
+    /**
+     * The last progress sample, so a rate can be derived from the delta between two callbacks. One
+     * tracker is enough because [transfers] keeps only one transfer running at a time.
+     */
+    private var sampleBytes = 0L
+    private var sampleAt = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -66,8 +73,8 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_CANCEL) {
-            cancelTransfer(intent)
+        if (intent?.action == ACTION_PAUSE) {
+            pauseTransfer(intent)
             return START_NOT_STICKY
         }
         val request = intent?.getSerializableExtra(EXTRA_REQUEST, DownloadRequest::class.java)
@@ -84,15 +91,15 @@ class DownloadService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
         // Register before starting: a LAZY coroutine neither runs nor finishes until `start`, so a
-        // cancel tap can never arrive before the transfer is tracked, and never untrack a live one.
+        // pause tap can never arrive before the transfer is tracked, and never untrack a live one.
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 run(request)
             } finally {
-                jobs.remove(request)
+                jobs.remove(request.modelId)
             }
         }
-        jobs[request] = job
+        jobs[request.modelId] = job
         job.start()
         return START_NOT_STICKY
     }
@@ -106,12 +113,13 @@ class DownloadService : Service() {
     }
 
     /**
-     * Handles the notification's cancel tap: stops [request][DownloadRequest]'s transfer, which
-     * [FileDownloader] leaves as a resumable `PAUSED` job rather than a failure.
+     * Handles the notification's pause tap: stops this model's transfer, which [FileDownloader]
+     * leaves as a resumable `PAUSED` job rather than a failure
+     * (`docs/08-improvement-plan.md` §3.3 B9).
      */
-    private fun cancelTransfer(intent: Intent) {
-        val request = intent.getSerializableExtra(EXTRA_REQUEST, DownloadRequest::class.java)
-        val job = request?.let { jobs[it] }
+    private fun pauseTransfer(intent: Intent) {
+        val modelId = intent.getLongExtra(EXTRA_MODEL_ID, NO_MODEL_ID)
+        val job = jobs[modelId]
         if (job == null) {
             // The transfer already settled. Do not linger if this intent happened to start the
             // service on its own (a stale notification tap after the service stopped).
@@ -127,14 +135,16 @@ class DownloadService : Service() {
                 val engine = checkNotNull(downloader) {
                     "DownloadService.downloader was not assigned; the host application must set it at startup."
                 }
+                sampleBytes = 0L
+                sampleAt = SystemClock.elapsedRealtime()
                 val completed = engine.download(request) { bytes, total ->
-                    publish(notification(request, bytes, total, finished = false))
+                    publish(notification(request, bytes, total, finished = false, rate = sampleRate(bytes)))
                 }
                 publish(notification(request, completed.bytesDownloaded, completed.bytesDownloaded, finished = true))
             }
         } catch (canceled: CancellationException) {
-            // Leave a resting "Cancelled" notification: the job row is already PAUSED (resumable),
-            // and the in-flight notification's cancel action must not outlive its own tap.
+            // Leave a resting "Paused" notification: the job row is already PAUSED (resumable),
+            // and the in-flight notification's pause action must not outlive its own tap.
             publish(notification(request, 0L, request.expectedSizeBytes, finished = true, canceled = true))
             throw canceled
         } catch (failure: Exception) {
@@ -142,6 +152,19 @@ class DownloadService : Service() {
         } finally {
             finish()
         }
+    }
+
+    /**
+     * The transfer rate since the previous sample, in bytes/second, or `null` while there is not yet
+     * a delta to divide by. Updates the sample as a side effect, so the next call measures from here.
+     */
+    private fun sampleRate(bytes: Long): Long? {
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = now - sampleAt
+        val rate = if (elapsed > 0L && bytes >= sampleBytes) (bytes - sampleBytes) * 1_000L / elapsed else null
+        sampleBytes = bytes
+        sampleAt = now
+        return rate
     }
 
     /** Stops the service once the last queued transfer is done. */
@@ -160,6 +183,7 @@ class DownloadService : Service() {
         finished: Boolean,
         failure: String? = null,
         canceled: Boolean = false,
+        rate: Long? = null,
     ): Notification {
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_download)
@@ -170,35 +194,50 @@ class DownloadService : Service() {
 
         when {
             failure != null -> builder.setContentText("Download failed: $failure")
-            canceled -> builder.setContentText("Download cancelled")
+            canceled -> builder.setContentText("Download paused")
             finished -> builder.setContentText("Downloaded ${formatBytes(progress)}")
             total != null && total > 0L -> builder
-                .setContentText("${formatBytes(progress)} of ${formatBytes(total)}")
+                .setContentText(progressText(progress, total, rate))
                 .setProgress(PROGRESS_SCALE, ((progress * PROGRESS_SCALE) / total).toInt().coerceIn(0, PROGRESS_SCALE), false)
             else -> builder
                 .setContentText("Starting…")
                 .setProgress(PROGRESS_SCALE, 0, true)
         }
         if (finished) builder.setProgress(0, 0, false)
-        // Only an in-flight transfer has something left to cancel.
+        // Only an in-flight transfer has something left to pause.
         if (!finished) {
             builder.addAction(
                 Notification.Action.Builder(
                     Icon.createWithResource(this, R.drawable.ic_download),
-                    "Cancel",
-                    cancelIntent(request),
+                    "Pause",
+                    pauseIntent(request),
                 ).build(),
             )
         }
         return builder.build()
     }
 
-    /** A service intent that stops [request]'s transfer; a unique request code keeps them apart. */
-    private fun cancelIntent(request: DownloadRequest): PendingIntent =
+    /** `2.4 GiB of 4.0 GiB · 8.5 MiB/s · 3m 12s left`, dropping the parts that are not known yet. */
+    private fun progressText(progress: Long, total: Long, rate: Long?): String {
+        val base = "${formatBytes(progress)} of ${formatBytes(total)}"
+        if (rate == null || rate <= 0L) return base
+        val left = (total - progress).coerceAtLeast(0L)
+        return "$base · ${formatBytes(rate)}/s · ${formatEta(left / rate)} left"
+    }
+
+    /** A coarse "time left": seconds under a minute, then minutes, then hours. */
+    private fun formatEta(seconds: Long): String = when {
+        seconds < 60L -> "${seconds}s"
+        seconds < 3_600L -> "${seconds / 60L}m ${seconds % 60L}s"
+        else -> "${seconds / 3_600L}h ${(seconds % 3_600L) / 60L}m"
+    }
+
+    /** A service intent that pauses [request]'s transfer. */
+    private fun pauseIntent(request: DownloadRequest): PendingIntent =
         PendingIntent.getService(
             this,
-            request.hashCode(),
-            cancelIntentFor(this, request),
+            request.modelId.toInt(),
+            pauseIntentFor(this, request.modelId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -232,12 +271,14 @@ class DownloadService : Service() {
         private const val CHANNEL_DESCRIPTION = "Progress of model downloads running in the background."
         private const val NOTIFICATION_ID = 1
         private const val PROGRESS_SCALE = 100
+        private const val NO_MODEL_ID = -1L
         private const val KIB = 1024.0
         private val UNITS = arrayOf("KiB", "MiB", "GiB", "TiB")
 
         internal const val ACTION_DOWNLOAD = "com.droidllm.data.sources.action.DOWNLOAD"
-        internal const val ACTION_CANCEL = "com.droidllm.data.sources.action.CANCEL"
+        internal const val ACTION_PAUSE = "com.droidllm.data.sources.action.PAUSE"
         internal const val EXTRA_REQUEST = "com.droidllm.data.sources.extra.DOWNLOAD_REQUEST"
+        internal const val EXTRA_MODEL_ID = "com.droidllm.data.sources.extra.MODEL_ID"
 
         /**
          * Runs [request]'s transfer in the foreground. Safe to call from anywhere; concurrent calls
@@ -247,16 +288,25 @@ class DownloadService : Service() {
             context.startForegroundService(intentFor(context, request))
         }
 
+        /**
+         * Stops [modelId]'s transfer, leaving its job row `PAUSED` so [start] can resume it
+         * (`docs/08-improvement-plan.md` §3.3 B9). A no-op when nothing is running for that model —
+         * the service is only woken to deliver the pause, never promoted to the foreground for it.
+         */
+        fun pause(context: Context, modelId: Long) {
+            context.startService(pauseIntentFor(context, modelId))
+        }
+
         /** The intent [start] sends — exposed so tests can drive the service directly. */
         internal fun intentFor(context: Context, request: DownloadRequest): Intent =
             Intent(context, DownloadService::class.java)
                 .setAction(ACTION_DOWNLOAD)
                 .putExtra(EXTRA_REQUEST, request)
 
-        /** A request to stop [request]'s transfer; the job row is left `PAUSED`, so it can resume. */
-        internal fun cancelIntentFor(context: Context, request: DownloadRequest): Intent =
+        /** A request to pause [modelId]'s transfer; the job row is left `PAUSED`, so it can resume. */
+        internal fun pauseIntentFor(context: Context, modelId: Long): Intent =
             Intent(context, DownloadService::class.java)
-                .setAction(ACTION_CANCEL)
-                .putExtra(EXTRA_REQUEST, request)
+                .setAction(ACTION_PAUSE)
+                .putExtra(EXTRA_MODEL_ID, modelId)
     }
 }

@@ -24,7 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RuntimeSettingsEntity::class,
         AppSettingsEntity::class,
     ],
-    version = 4,
+    version = 7,
     exportSchema = false,
 )
 abstract class DroidLlmDatabase : RoomDatabase() {
@@ -96,9 +96,50 @@ abstract class DroidLlmDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the acceleration preference to the runtime-settings row
+         * (`docs/08-improvement-plan.md` §2 A3). Both columns are nullable: existing rows read back
+         * as `AUTO` with "all layers", the engine defaults.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `runtime_settings` ADD COLUMN `acceleration` TEXT")
+                db.execSQL("ALTER TABLE `runtime_settings` ADD COLUMN `gpuLayers` INTEGER")
+            }
+        }
+
+        /**
+         * Adds the experimental GPU (Vulkan) opt-in to the runtime-settings row
+         * (`docs/08-improvement-plan.md` §2 A3). The column is nullable: an existing row reads back
+         * as `null`, which is "off", so no session is switched to the GPU by an upgrade.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `runtime_settings` ADD COLUMN `experimentalVulkan` INTEGER")
+            }
+        }
+
+        /**
+         * Adds the Wi-Fi-only download preference to the app-settings row
+         * (`docs/08-improvement-plan.md` §3.3 B9). The column is nullable: an existing row reads
+         * back as `null`, which is "off", so an upgrade never starts gating downloads.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `app_settings` ADD COLUMN `wifiOnly` INTEGER")
+            }
+        }
+
         fun create(context: Context): DroidLlmDatabase =
             Room.databaseBuilder(context.applicationContext, DroidLlmDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                )
                 .build()
     }
 }

@@ -249,6 +249,21 @@ class FileDownloaderTest {
         assertEquals(payload.toList(), target.readBytes().toList())
     }
 
+    @Test
+    fun `refuses a transfer the device cannot fit before touching the network`() = runTest {
+        val (modelId, fileId) = registerModel()
+        val target = target()
+
+        val failure = expectFailure {
+            download(modelId, fileId, target = target, expectedSizeBytes = Long.MAX_VALUE)
+        }
+
+        assertTrue(failure is InsufficientStorageException)
+        assertFalse(target.exists())
+        assertEquals(0, server.requestCount)
+        assertTrue(repository.downloadJobsFor(modelId).isEmpty())
+    }
+
     // --- fixtures ------------------------------------------------------------------------------
 
     /** A model plus its single file row, so the `download_jobs` foreign key is satisfiable. */

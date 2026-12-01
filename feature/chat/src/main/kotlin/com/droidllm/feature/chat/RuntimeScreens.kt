@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -35,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.droidllm.core.model.AccelerationMode
 import com.droidllm.core.model.RuntimeSettings
 import kotlin.math.roundToInt
 
@@ -43,6 +45,11 @@ private const val MAX_THREADS = 12
 private const val MIN_CONTEXT = 2048
 private const val MAX_CONTEXT = 32768
 private const val CONTEXT_STEP = 1024
+
+/** Bounds for the optional GPU-layer cap; the load clamps it to the model's own layer count. */
+private const val MIN_GPU_LAYERS = 1
+private const val MAX_GPU_LAYERS = 64
+private const val DEFAULT_GPU_LAYERS = 32
 
 /** The chat, runtime and context screens share one ViewModel (`docs/06-ux-flows.md` §1). */
 @Composable
@@ -74,6 +81,9 @@ fun RuntimeSettingsScreen(
     var context by remember(state.runtime) {
         mutableFloatStateOf((state.runtime.contextLength ?: MAX_CONTEXT).toFloat())
     }
+    var acceleration by remember(state.runtime) { mutableStateOf(state.runtime.acceleration) }
+    var experimentalVulkan by remember(state.runtime) { mutableStateOf(state.runtime.experimentalVulkan) }
+    var gpuLayers by remember(state.runtime) { mutableStateOf(state.runtime.gpuLayers) }
 
     Scaffold(
         topBar = {
@@ -132,6 +142,68 @@ fun RuntimeSettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    Text("Acceleration", style = MaterialTheme.typography.labelMedium)
+                    // Offloading is opt-in (`docs/08-improvement-plan.md` §2 A3): the backend is off
+                    // and never selected automatically, so the choices below only mean anything once
+                    // this switch is on. It is offered only on a device that reports a GPU driver.
+                    if (state.hasGpuBackend) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Experimental GPU backend (Vulkan)", modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = experimentalVulkan,
+                                onCheckedChange = { experimentalVulkan = it },
+                            )
+                        }
+                        Text(
+                            text = "Off by default. This GPU driver can make the app abort rather " +
+                                "than fall back, so enable it only to experiment.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AccelerationChip("Auto", AccelerationMode.AUTO, acceleration, enabled = experimentalVulkan) { acceleration = it }
+                        AccelerationChip("GPU", AccelerationMode.GPU, acceleration, enabled = experimentalVulkan && state.hasGpuBackend) { acceleration = it }
+                        AccelerationChip("NPU", AccelerationMode.NPU, acceleration, enabled = experimentalVulkan && state.hasNpuBackend) { acceleration = it }
+                        AccelerationChip("CPU", AccelerationMode.CPU, acceleration) { acceleration = it }
+                    }
+                    Text(
+                        text = accelerationHint(acceleration, state.hasGpuBackend, state.hasNpuBackend, experimentalVulkan),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (experimentalVulkan && acceleration != AccelerationMode.CPU) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Offload all layers", modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = gpuLayers == null,
+                                onCheckedChange = { all ->
+                                    gpuLayers = if (all) null else DEFAULT_GPU_LAYERS
+                                },
+                            )
+                        }
+                        val layers = gpuLayers
+                        if (layers != null) {
+                            Text("Layers: $layers", style = MaterialTheme.typography.bodyMedium)
+                            Slider(
+                                value = layers.toFloat(),
+                                onValueChange = { gpuLayers = it.roundToInt() },
+                                valueRange = MIN_GPU_LAYERS.toFloat()..MAX_GPU_LAYERS.toFloat(),
+                                steps = MAX_GPU_LAYERS - MIN_GPU_LAYERS - 1,
+                            )
+                        }
+                        Text(
+                            text = "The count is capped to the model's own layer count at load time.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text("Context", style = MaterialTheme.typography.labelMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Use the model's default", modifier = Modifier.weight(1f))
@@ -163,6 +235,9 @@ fun RuntimeSettingsScreen(
                         RuntimeSettings(
                             nThreads = threads.takeIf { it > 0 },
                             contextLength = if (autoContext) null else context.roundToInt(),
+                            acceleration = acceleration,
+                            experimentalVulkan = experimentalVulkan,
+                            gpuLayers = gpuLayers,
                         ),
                     )
                 },
@@ -258,5 +333,47 @@ private fun StatRow(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth()) {
         Text(label, modifier = Modifier.width(200.dp), style = MaterialTheme.typography.bodyMedium)
         Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+/** One choice of the acceleration selector; [enabled] greys out a backend the device lacks. */
+@Composable
+private fun AccelerationChip(
+    label: String,
+    mode: AccelerationMode,
+    selected: AccelerationMode,
+    enabled: Boolean = true,
+    onSelect: (AccelerationMode) -> Unit,
+) {
+    FilterChip(
+        selected = selected == mode,
+        onClick = { onSelect(mode) },
+        enabled = enabled,
+        label = { Text(label) },
+    )
+}
+
+/** One line explaining what the chosen backend will do on a device with these capabilities. */
+private fun accelerationHint(
+    mode: AccelerationMode,
+    hasGpu: Boolean,
+    hasNpu: Boolean,
+    experimentalVulkan: Boolean,
+): String {
+    if (!hasGpu && !hasNpu) {
+        return "This device reports no accelerator; everything runs on the CPU."
+    }
+    if (!experimentalVulkan) {
+        return "Offloading is off, so everything runs on the CPU. Turn on the experimental GPU " +
+            "backend to try the accelerator."
+    }
+    return when (mode) {
+        AccelerationMode.AUTO ->
+            if (hasGpu) "Uses the GPU when one is available, otherwise the CPU." else "No GPU detected; runs on the CPU."
+        AccelerationMode.GPU ->
+            if (hasGpu) "Offloads to the GPU." else "This device reports no GPU backend; the CPU is used instead."
+        AccelerationMode.NPU ->
+            if (hasNpu) "Offloads to the NPU." else "This device reports no NPU backend; the CPU is used instead."
+        AccelerationMode.CPU -> "Keeps everything on the CPU."
     }
 }

@@ -11,4 +11,10 @@ data class AppSettings(
      * which leaves open repositories working and gated ones blocked.
      */
     val hfToken: String? = null,
+    /**
+     * When `true`, a download only starts while the device is on Wi-Fi
+     * (`docs/08-improvement-plan.md` §3.3 B9). Model files are gigabytes, so the default is
+     * `false` — the user opts in.
+     */
+    val wifiOnly: Boolean = false,
 )

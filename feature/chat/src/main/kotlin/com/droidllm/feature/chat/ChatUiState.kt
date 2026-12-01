@@ -104,6 +104,13 @@ data class ChatUiState(
     /** The persisted runtime knobs, edited on the runtime screen (`docs/06-ux-flows.md` §4). */
     val runtime: RuntimeSettings = RuntimeSettings(),
     /**
+     * Whether the device offers a GPU / NPU backend, so the runtime screen's acceleration selector
+     * can offer or grey out "GPU" and "NPU" (`docs/08-improvement-plan.md` §2 A3). Device
+     * capability, not this build's flags; the native side falls back to the CPU either way.
+     */
+    val hasGpuBackend: Boolean = false,
+    val hasNpuBackend: Boolean = false,
+    /**
      * Context window the loaded model actually got, in tokens. `0` when nothing is loaded; it is the
      * denominator of the context-inspector bar.
      */

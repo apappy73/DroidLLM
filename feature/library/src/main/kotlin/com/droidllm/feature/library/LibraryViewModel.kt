@@ -3,11 +3,12 @@ package com.droidllm.feature.library
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.droidllm.core.model.AppSettings
 import com.droidllm.core.model.DeviceProfile
 import com.droidllm.core.model.DownloadStatus
 import com.droidllm.core.model.FileRole
@@ -34,6 +35,7 @@ import com.droidllm.data.store.LocalModelRepository
 import com.droidllm.data.store.StorageMaintenance
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,6 +64,11 @@ data class DownloadProgress(
     val downloadedBytes: Long,
     val totalBytes: Long?,
     val status: DownloadStatus,
+    /**
+     * Transfer rate measured across the last two polls, in bytes/second; `null` until there is a
+     * delta to divide by (`docs/08-improvement-plan.md` §3.3 B9).
+     */
+    val bytesPerSecond: Long? = null,
 )
 
 data class StorageUsage(
@@ -94,6 +101,8 @@ data class LibraryUiState(
     val remoteFiles: List<RemoteFile> = emptyList(),
     /** The saved Hugging Face token, or `null`; gated downloads need one (`SettingsScreen`). */
     val hfToken: String? = null,
+    /** The saved "download over Wi-Fi only" preference (`docs/08-improvement-plan.md` §3.3 B9). */
+    val wifiOnly: Boolean = false,
     val downloads: Map<Long, DownloadProgress> = emptyMap(),
     val importing: Boolean = false,
     val maintenanceBusy: Boolean = false,
@@ -142,11 +151,18 @@ class LibraryViewModel(
         }
         viewModelScope.launch {
             appSettings.observe().collect { settings ->
-                _state.update { it.copy(hfToken = settings.hfToken?.takeIf(String::isNotBlank)) }
+                _state.update {
+                    it.copy(
+                        hfToken = settings.hfToken?.takeIf(String::isNotBlank),
+                        wifiOnly = settings.wifiOnly,
+                    )
+                }
             }
         }
         searchJob = viewModelScope.launch { searchPage(query = _state.value.query) }
-        reconcileActiveDownloads()
+        // Picks up whatever a previous run left mid-transfer, reading the settings directly so the
+        // Wi-Fi gate is applied with the saved value rather than the flow's first (empty) emission.
+        viewModelScope.launch { reconcileActiveDownloads() }
         // Heal names written by earlier builds that copied a placeholder `general.name` verbatim.
         viewModelScope.launch { repository.repairDisplayNames() }
     }
@@ -159,7 +175,8 @@ class LibraryViewModel(
         viewModelScope.launch {
             val value = token?.trim()?.takeIf(String::isNotEmpty)
             try {
-                appSettings.save(AppSettings(hfToken = value))
+                // Read-modify-write: saving a token must not clear the other saved preferences.
+                appSettings.save(appSettings.current().copy(hfToken = value))
                 _state.update {
                     it.copy(
                         error = null,
@@ -172,6 +189,20 @@ class LibraryViewModel(
                 }
             } catch (failure: Exception) {
                 _state.update { it.copy(error = "Couldn't save the token: ${failure.message.orEmpty()}") }
+            }
+        }
+    }
+
+    /**
+     * Turns the Wi-Fi-only download gate on or off (`docs/08-improvement-plan.md` §3.3 B9). A
+     * transfer already running is left alone; the gate is applied when one starts or resumes.
+     */
+    fun setWifiOnly(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                appSettings.save(appSettings.current().copy(wifiOnly = enabled))
+            } catch (failure: Exception) {
+                _state.update { it.copy(error = "Couldn't save the setting: ${failure.message.orEmpty()}") }
             }
         }
     }
@@ -400,6 +431,9 @@ class LibraryViewModel(
     ): Long {
         val target = targetFile(remote, file)
         target.parentFile?.mkdirs()
+        // Refused here, before the model row exists, so a blocked download leaves nothing behind
+        // (`docs/08-improvement-plan.md` §3.3 B9).
+        transferBlocked(target, file.sizeBytes, file.path.substringAfterLast('/'))?.let { error(it) }
         val initialFile = ModelFile(
             role = role,
             fileName = file.path,
@@ -449,12 +483,29 @@ class LibraryViewModel(
         return modelId
     }
 
+    /**
+     * Polls [modelId]'s job row until it settles, publishing progress — bytes, total and a measured
+     * rate — into [LibraryUiState.downloads].
+     *
+     * A `PAUSED` row is left in place rather than turned into an error: the partial file and its
+     * validator survive, so the row keeps a working Resume action
+     * (`docs/08-improvement-plan.md` §3.3 B9).
+     */
     private fun watchDownload(modelId: Long) {
         downloadJobs.remove(modelId)?.cancel()
         downloadJobs[modelId] = viewModelScope.launch {
+            var sampledBytes = 0L
+            var sampledAt = 0L
+            var rate: Long? = null
             while (isActive) {
                 val job = repository.downloadJobsFor(modelId).maxByOrNull { it.id }
                 if (job != null) {
+                    val now = System.currentTimeMillis()
+                    if (sampledAt > 0L && now > sampledAt && job.bytesDownloaded > sampledBytes) {
+                        rate = (job.bytesDownloaded - sampledBytes) * 1_000L / (now - sampledAt)
+                    }
+                    sampledBytes = job.bytesDownloaded
+                    sampledAt = now
                     _state.update { current ->
                         current.copy(
                             downloads = current.downloads + (
@@ -462,6 +513,7 @@ class LibraryViewModel(
                                     downloadedBytes = job.bytesDownloaded,
                                     totalBytes = job.totalBytes,
                                     status = job.status,
+                                    bytesPerSecond = rate,
                                 )
                                 ),
                         )
@@ -481,8 +533,14 @@ class LibraryViewModel(
                             downloadJobs.remove(modelId)
                             return@launch
                         }
-                        DownloadStatus.PAUSED, DownloadStatus.CANCELED -> {
-                            repository.updateState(modelId, ModelState.ERROR, "Download paused. Remove it and retry.")
+                        DownloadStatus.PAUSED -> {
+                            // Resumable: stop polling but keep the row visible, so the library offers
+                            // Resume instead of reporting a failure.
+                            downloadJobs.remove(modelId)
+                            return@launch
+                        }
+                        DownloadStatus.CANCELED -> {
+                            repository.updateState(modelId, ModelState.ERROR, "Download cancelled. Remove it and try again.")
                             _state.update { it.copy(downloads = it.downloads - modelId) }
                             downloadJobs.remove(modelId)
                             return@launch
@@ -490,9 +548,117 @@ class LibraryViewModel(
                         DownloadStatus.PENDING, DownloadStatus.RUNNING -> Unit
                     }
                 }
-                delay(900)
+                delay(POLL_MILLIS)
             }
         }
+    }
+
+    /** Stops [modelId]'s transfer, leaving it resumable (`docs/08-improvement-plan.md` §3.3 B9). */
+    fun pauseDownload(modelId: Long) {
+        DownloadService.pause(appContext, modelId)
+    }
+
+    /** Restarts a paused or interrupted transfer, reporting a refusal to the user. */
+    fun resumeDownload(modelId: Long) {
+        viewModelScope.launch {
+            try {
+                restartDownload(modelId, strict = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _state.update { it.copy(error = failure.message ?: "Couldn't resume this download.") }
+            }
+        }
+    }
+
+    /**
+     * Re-issues the service for [modelId] from its `download_jobs` row and watches it again. The job
+     * row, its file row and the source carry everything a [DownloadRequest] needs, so a resume stores
+     * nothing extra.
+     *
+     * When the transfer is blocked — Wi-Fi-only with no Wi-Fi, or not enough free space — the row is
+     * left paused with a Resume action; [strict] instead raises the reason so a user who just tapped
+     * Resume is told why nothing happened.
+     */
+    private suspend fun restartDownload(modelId: Long, strict: Boolean) {
+        val model = repository.findById(modelId)
+        val request = model?.let { rebuildRequest(it) }
+            ?: error("This download's details are missing. Remove it and download again.")
+        val blocked = transferBlocked(request.target, request.expectedSizeBytes ?: 0L, request.target.name)
+        if (blocked != null) {
+            if (strict) error(blocked)
+            publishPaused(modelId)
+            return
+        }
+        repository.updateState(modelId, ModelState.DOWNLOADING)
+        DownloadService.downloader = downloader
+        DownloadService.start(appContext, request)
+        watchDownload(modelId)
+    }
+
+    /**
+     * Rebuilds the request for a model whose transfer stopped: the URL and job id come from the job
+     * row, the destination and hashes from its file row, and the headers from its source
+     * (`docs/08-improvement-plan.md` §3.3 B9).
+     */
+    private suspend fun rebuildRequest(model: LocalModel): DownloadRequest? {
+        val source = sources[model.sourceType] ?: return null
+        val job = repository.downloadJobsFor(model.id).maxByOrNull { it.id } ?: return null
+        val file = model.files.firstOrNull { it.id == job.fileId } ?: model.files.firstOrNull() ?: return null
+        return DownloadRequest(
+            modelId = model.id,
+            fileId = file.id,
+            url = job.sourceUrl,
+            target = File(file.localPath),
+            expectedSha256 = file.sha256,
+            expectedSizeBytes = file.sizeBytes.takeIf { it > 0L },
+            headers = source.downloadHeaders(),
+            jobId = job.id,
+        )
+    }
+
+    /** Shows [modelId] as paused, with whatever the job row last recorded, and nothing polling. */
+    private suspend fun publishPaused(modelId: Long) {
+        val job = repository.downloadJobsFor(modelId).maxByOrNull { it.id }
+        _state.update {
+            it.copy(
+                downloads = it.downloads + (
+                    modelId to DownloadProgress(
+                        downloadedBytes = job?.bytesDownloaded ?: 0L,
+                        totalBytes = job?.totalBytes,
+                        status = DownloadStatus.PAUSED,
+                    )
+                    ),
+            )
+        }
+    }
+
+    /**
+     * Why [modelId]'s file cannot be fetched right now, or `null` when it can
+     * (`docs/08-improvement-plan.md` §3.3 B9). A source that reports no size skips the space check.
+     */
+    private suspend fun transferBlocked(target: File, sizeBytes: Long, name: String): String? {
+        if (appSettings.current().wifiOnly && !isOnWifi()) {
+            return "Wi-Fi only is on. Connect to Wi-Fi, or turn it off in Settings, to download $name."
+        }
+        if (sizeBytes > 0L) {
+            val free = target.parentFile?.usableSpace ?: return null
+            if (sizeBytes > free) {
+                return "Not enough free space for $name: it needs ${formatBytes(sizeBytes)}, " +
+                    "but only ${formatBytes(free)} is free."
+            }
+        }
+        return null
+    }
+
+    /**
+     * Whether the device is on Wi-Fi. A device with no active network reads as "not Wi-Fi", so the
+     * gate errs towards not spending mobile data.
+     */
+    private fun isOnWifi(): Boolean {
+        val manager = appContext.getSystemService(ConnectivityManager::class.java) ?: return true
+        val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
     private suspend fun finishDownload(modelId: Long) {
@@ -551,11 +717,40 @@ class LibraryViewModel(
         refreshStorage()
     }
 
-    private fun reconcileActiveDownloads() {
-        viewModelScope.launch {
-            repository.observeAll().collect { models ->
-                models.filter { it.state == ModelState.DOWNLOADING }.forEach { model ->
-                    if (model.id !in downloadJobs) watchDownload(model.id)
+    /**
+     * Picks up transfers a previous run left behind (`docs/08-improvement-plan.md` §3.3 B9). A
+     * `RUNNING` row is an orphan — no transfer outlives the process that owned it — so it is demoted
+     * to `PAUSED` and restarted from the partial file; a `PAUSED` row is restarted too, which is
+     * what makes a download survive a restart. A restart that is refused (Wi-Fi-only with no Wi-Fi,
+     * no room left) leaves the row `PAUSED` with its Resume action rather than looking stuck.
+     */
+    private suspend fun reconcileActiveDownloads() {
+        repository.findByState(ModelState.DOWNLOADING).forEach { model ->
+            val job = repository.downloadJobsFor(model.id).maxByOrNull { it.id }
+            if (job == null) {
+                repository.updateState(
+                    model.id,
+                    ModelState.ERROR,
+                    "This download never started. Remove it and try again.",
+                )
+                return@forEach
+            }
+            when (job.status) {
+                DownloadStatus.COMPLETED -> finishDownload(model.id)
+                DownloadStatus.FAILED ->
+                    repository.updateState(model.id, ModelState.ERROR, downloadFailureReason(job.error))
+                DownloadStatus.CANCELED -> repository.updateState(
+                    model.id,
+                    ModelState.ERROR,
+                    "This download was cancelled. Remove it and try again.",
+                )
+                DownloadStatus.RUNNING, DownloadStatus.PENDING, DownloadStatus.PAUSED -> {
+                    if (job.status != DownloadStatus.PAUSED) {
+                        repository.saveDownloadJob(
+                            job.copy(status = DownloadStatus.PAUSED, updatedAt = Instant.now()),
+                        )
+                    }
+                    restartDownload(model.id, strict = false)
                 }
             }
         }
@@ -686,6 +881,11 @@ class LibraryViewModel(
         }
         is IOException -> "check your connection and try again."
         else -> "the source sent a response that could not be read. Try again."
+    }
+
+    private companion object {
+        /** How often an active transfer's job row is polled for progress. */
+        const val POLL_MILLIS = 900L
     }
 
     class Factory(

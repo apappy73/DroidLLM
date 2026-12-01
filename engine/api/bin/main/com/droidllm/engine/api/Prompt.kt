@@ -23,10 +23,11 @@ fun MessageRole.wireName(): String = when (this) {
  * What to generate from (`docs/04-engine-api.md` §1): the conversation so far, oldest turn first,
  * plus an optional system instruction.
  *
- * The engine is stateless between calls — it clears its KV cache at the start of every generation —
- * so the caller resends the whole conversation each turn and the model's chat template renders
- * every earlier turn rather than only the latest one. A turn carrying images makes the request
- * multimodal; the engine picks the native path from that.
+ * The caller resends the whole conversation each turn — the engine keeps its KV cache across turns
+ * but never the transcript itself, so the model's chat template must render every earlier turn
+ * rather than only the latest one (`docs/04-engine-api.md` §1.1, KV-cache reuse). A turn carrying
+ * images makes the request multimodal; the engine picks the native path from that and disables reuse
+ * for it.
  */
 data class Prompt(
     val turns: List<ChatTurn>,

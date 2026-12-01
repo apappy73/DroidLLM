@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,6 +50,7 @@ fun SettingsRoute(viewModel: LibraryViewModel, onBack: () -> Unit) {
         state = state,
         onBack = onBack,
         onSaveToken = viewModel::saveHfToken,
+        onWifiOnlyChange = viewModel::setWifiOnly,
         onDismissMessage = viewModel::dismissMessage,
     )
 }
@@ -57,6 +60,8 @@ fun SettingsScreen(
     state: LibraryUiState,
     onBack: () -> Unit,
     onSaveToken: (String?) -> Unit,
+    /** Turns the Wi-Fi-only download gate on or off (`docs/08-improvement-plan.md` §3.3 B9). */
+    onWifiOnlyChange: (Boolean) -> Unit,
     onDismissMessage: () -> Unit,
 ) {
     // A local draft seeded from the saved token, so typing never rewrites stored state.
@@ -149,6 +154,41 @@ fun SettingsScreen(
                 color = MutedText,
                 fontSize = 11.sp,
             )
+
+            SectionLabel("Downloads", null)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(PanelBackground)
+                    .border(1.dp, PanelStroke, RoundedCornerShape(17.dp))
+                    .padding(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            "Download over Wi-Fi only",
+                            color = PrimaryText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Wait for Wi-Fi before a transfer starts, so a multi-gigabyte model " +
+                                "never spends mobile data. A download already running is left alone.",
+                            color = MutedText,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = state.wifiOnly,
+                        onCheckedChange = onWifiOnlyChange,
+                        colors = SwitchDefaults.colors(checkedTrackColor = AccentMint),
+                    )
+                }
+            }
         }
     }
 }

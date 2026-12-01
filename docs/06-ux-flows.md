@@ -18,7 +18,7 @@ and projectors is either automatic or surfaced as plain-language guidance.
 | **Chat** | Multi-turn conversation, streaming output, history drawer, images, personas, sampler controls |
 | **Runtime settings** | Load-time knobs: decode threads, context window (applying reloads the model) |
 | **Context inspector** | How full the loaded model's context window is, from the engine's last run |
-| **Settings** | Hugging Face access token (`HF_TOKEN`); source preference, Wi-Fi-only, preset defaults planned |
+| **Settings** | Hugging Face access token (`HF_TOKEN`) and the Wi-Fi-only download gate; source preference, preset defaults planned |
 
 Every screen draws edge-to-edge (`targetSdk 35`). The chat surface inherits its insets from Material 3
 `Scaffold`; the library surfaces — `ModelRepositoryScreen`, `StorageManagerScreen`, `SettingsScreen` —
@@ -117,6 +117,8 @@ original untouched. A model that is still downloading must finish first.
 | Missing projector | "This vision model needs its projector file." | Download sibling `mmproj` |
 | Not enough memory | "Not enough memory to load this model (~X GB needed)." | Suggest smaller quant/model |
 | Unknown quantization | "Unrecognized quantization; it may not load." | Warn, allow try |
+| Download blocked by Wi-Fi-only | "Wi-Fi only is on. Connect to Wi-Fi, or turn it off in Settings, to download <name>." | Open Settings |
+| Not enough free space | "Not enough free space for <name>: it needs X, but only Y is free." | Free space / remove a model |
 | Gated repo refused download (401/403) | "The source refused the download. If this model is gated, add a valid Hugging Face token in Settings and accept its licence on huggingface.co." | Open Settings |
 | Search or file listing failed (401/403) | "Couldn't search <source>. The source refused the request. If this model is gated, add a valid Hugging Face token in Settings." | Open Settings |
 | Search or file listing failed (other status) | "Couldn't search <source>. The source is not answering right now. Try again in a moment." | Retry |

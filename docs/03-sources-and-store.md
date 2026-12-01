@@ -145,13 +145,17 @@ createdAt / updatedAt               createdAt
 runtime_settings          -- one row (id = 1)
 ----------------
 id (PK, always 1)
-nThreads      (nullable)
-contextLength (nullable)
+nThreads             (nullable)
+contextLength        (nullable)
+acceleration         (nullable: AUTO|GPU|NPU|CPU)
+gpuLayers            (nullable)
+experimentalVulkan   (nullable, "off" when null)
 
 app_settings              -- one row (id = 1)
 ------------
 id (PK, always 1)
 hfToken       (nullable)
+wifiOnly      (nullable, "off" when null)
 ```
 
 Notes:
@@ -169,18 +173,24 @@ Notes:
   drawer can list chats most-recently-active first. The shared `MessageRole` enum
   (`:core:model`) is stored by name. `ChatHistoryRepository` wraps the DAO and owns these
   bookkeeping rules, mirroring `LocalModelRepository`.
-- **Schema versions**: the database is at **v4**. `MIGRATION_1_2` adds `conversations` and
+- **Schema versions**: the database is at **v7**. `MIGRATION_1_2` adds `conversations` and
   `conversation_messages`; `MIGRATION_2_3` adds the single-row `runtime_settings`;
-  `MIGRATION_3_4` adds the single-row `app_settings`. All are new and empty, so the migrations only
-  create schema.
+  `MIGRATION_3_4` adds the single-row `app_settings` — all three create empty schema. The later three
+  each add a **nullable** column and never rewrite a row, so an upgrade never changes behaviour:
+  `MIGRATION_4_5` adds `runtime_settings.acceleration` + `gpuLayers` (engine-default when null, A3),
+  `MIGRATION_5_6` adds `runtime_settings.experimentalVulkan` ("off" when null, A3), and
+  `MIGRATION_6_7` adds `app_settings.wifiOnly` ("off" when null, B9).
 - **Runtime settings** holds one row (`id = 1`, `@Upsert`): the load-time knobs the runtime screen
   edits (`docs/06-ux-flows.md` §4). A `null` column means "engine default", so an empty table reads
   back as `RuntimeSettings()`; `RuntimeSettingsRepository` applies that fallback.
 - **App settings** holds one row (`id = 1`, `@Upsert`): connection settings shared by every remote
-  source, i.e. the Hugging Face token the Settings screen edits (`docs/06-ux-flows.md` §1). `null`
-  means "no token"; an empty table reads back as `AppSettings()`. Because `HuggingFaceSource` takes
-  the token as a `() -> String?` lambda, `AppContainer` mirrors the stored value into a `@Volatile`
-  field so a saved token applies to the next request without rebuilding the source.
+  source — the Hugging Face token and the Wi-Fi-only download gate the Settings screen edits
+  (`docs/06-ux-flows.md` §1). `null` means "no token" / "off"; an empty table reads back as
+  `AppSettings()`. Because `HuggingFaceSource` takes the token as a `() -> String?` lambda,
+  `AppContainer` mirrors the stored value into a `@Volatile` field so a saved token applies to the
+  next request without rebuilding the source. A caller that has to decide *before* the flow emits —
+  the Wi-Fi gate, evaluated at startup — reads the row once through
+  `AppSettingsRepository.current()`.
 
 ## 8. Licensing / attribution
 

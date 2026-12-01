@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.droidllm.core.model.AccelerationMode
 import com.droidllm.core.model.ConversationMessage
 import com.droidllm.core.model.DeviceProfile
 import com.droidllm.core.model.EnginePlan
@@ -112,6 +113,17 @@ class ChatViewModel(
         viewModelScope.launch {
             runtime.observe().collect { settings -> _state.update { it.copy(runtime = settings) } }
         }
+        // Fill the acceleration ladder once at startup, so the runtime screen knows what to offer
+        // before anything is loaded (`docs/08-improvement-plan.md` §2 A3).
+        viewModelScope.launch {
+            val profile = device()
+            _state.update {
+                it.copy(
+                    hasGpuBackend = profile.hasGpuAccelerator,
+                    hasNpuBackend = profile.hasNpuAccelerator,
+                )
+            }
+        }
     }
 
     // --- model lifecycle -------------------------------------------------------------------------
@@ -162,7 +174,16 @@ class ChatViewModel(
                 return@launch
             }
 
-            val plan = runCatching { route(model) }.getOrElse { failure ->
+            // Read the device now: it feeds both the router's memory check and the acceleration
+            // ladder the load's layer count comes from (`docs/08-improvement-plan.md` §2 A3).
+            val profile = device()
+            _state.update {
+                it.copy(
+                    hasGpuBackend = profile.hasGpuAccelerator,
+                    hasNpuBackend = profile.hasNpuAccelerator,
+                )
+            }
+            val plan = runCatching { route(model, profile) }.getOrElse { failure ->
                 _state.update { it.copy(loading = false, error = "Couldn't read the model header: ${failure.message}") }
                 return@launch
             }
@@ -186,6 +207,7 @@ class ChatViewModel(
                     params = LoadParams(
                         contextLength = effectiveContext,
                         nThreads = runtime.nThreads,
+                        nGpuLayers = runtime.gpuLayerCount(profile),
                         imageMaxTokens = _state.value.imageMaxTokens,
                     ),
                 )
@@ -574,14 +596,14 @@ class ChatViewModel(
      * histogram is persisted, so the header is re-parsed here for the authoritative architecture,
      * context length and `clip.*` facts.
      */
-    private suspend fun route(model: LocalModel): EnginePlan {
+    private suspend fun route(model: LocalModel, profile: DeviceProfile): EnginePlan {
         val lmInfo = parseInfo(model.files.firstOrNull { it.role != FileRole.PROJECTOR }?.localPath)
         val projector = model.projectorModelId?.let { repository.findById(it) }
         val projectorInfo = projector?.files?.firstOrNull()?.localPath?.let { parseInfo(it) }
         return ModelRouter.route(
             RouteRequest(
                 model = model,
-                device = device(),
+                device = profile,
                 lmInfo = lmInfo,
                 projector = projector,
                 projectorInfo = projectorInfo,

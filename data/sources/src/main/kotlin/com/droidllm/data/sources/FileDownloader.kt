@@ -65,6 +65,8 @@ class FileDownloader(
      * @throws DownloadVerificationException when the downloaded bytes do not match
      *   [DownloadRequest.expectedSha256] or [DownloadRequest.expectedSizeBytes]; the partial file is
      *   discarded, since retrying it could never succeed.
+     * @throws InsufficientStorageException when the remaining bytes do not fit in the free space
+     *   left on the device; nothing is transferred and nothing is written.
      * @throws IOException on a transport failure; the partial file is kept so the next call resumes.
      * @throws CancellationException when the caller cancels; the job is marked `PAUSED`, not `FAILED`.
      */
@@ -78,6 +80,7 @@ class FileDownloader(
         val prior = request.jobId.takeIf { it > 0L }?.let { repository.findDownloadJob(it) }
         // Without a stored validator we cannot tell whether the remote file changed, so start over.
         val resumeFrom = if (prior?.etag != null) partial.length() else 0L
+        requireFreeSpace(request, resumeFrom)
 
         val jobId = repository.saveDownloadJob(
             DownloadJob(
@@ -155,6 +158,25 @@ class FileDownloader(
         } catch (failure: IOException) {
             persist(jobId, request, partial.length(), total, validatorInUse, DownloadStatus.FAILED, failure.message)
             throw failure
+        }
+    }
+
+    /**
+     * Refuses a transfer the device cannot hold before any bytes are fetched
+     * (`docs/08-improvement-plan.md` §3.3 B9). The check runs on every path, including a resume, so
+     * a download can never run itself out of storage and leave the library half-written. A source
+     * that reports no size skips the check — nothing to compare against.
+     */
+    private fun requireFreeSpace(request: DownloadRequest, resumeFrom: Long) {
+        val expected = request.expectedSizeBytes ?: return
+        val remaining = expected - resumeFrom
+        if (remaining <= 0L) return
+        val free = request.target.parentFile?.usableSpace ?: return
+        if (remaining > free) {
+            throw InsufficientStorageException(
+                "not enough free space for ${request.target.name}: " +
+                    "${(remaining + MIB - 1) / MIB} MiB still to fetch, only ${free / MIB} MiB free",
+            )
         }
     }
 
@@ -297,6 +319,7 @@ class FileDownloader(
 
     private companion object {
         const val BUFFER_BYTES = 1 shl 16
+        const val MIB = 1024L * 1024L
         const val PROGRESS_INTERVAL_MILLIS = 2_000L
         const val SHA_256 = "SHA-256"
         const val PARTIAL_SUFFIX = ".part"
@@ -349,3 +372,10 @@ data class CompletedDownload(
  * without a fresh download.
  */
 class DownloadVerificationException(message: String) : IOException(message)
+
+/**
+ * The device does not have room for the remaining bytes
+ * (`docs/08-improvement-plan.md` §3.3 B9). Raised before the network is touched, so retrying after
+ * freeing space is always safe.
+ */
+class InsufficientStorageException(message: String) : IOException(message)

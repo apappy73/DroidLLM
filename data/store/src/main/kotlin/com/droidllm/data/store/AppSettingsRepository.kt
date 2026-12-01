@@ -15,9 +15,16 @@ class AppSettingsRepository(private val db: DroidLlmDatabase) {
     /** The saved settings, or their defaults when nothing has been stored yet. */
     fun observe(): Flow<AppSettings> = dao.observe().map { it?.toDomain() ?: AppSettings() }
 
+    /**
+     * The settings as they stand right now, for a caller that has to make a decision before the
+     * flow has emitted (a download gate, for instance). Same fallback as [observe].
+     */
+    suspend fun current(): AppSettings = dao.find()?.toDomain() ?: AppSettings()
+
     suspend fun save(settings: AppSettings) = dao.upsert(settings.toEntity())
 }
 
-private fun AppSettingsEntity.toDomain() = AppSettings(hfToken = hfToken)
+private fun AppSettingsEntity.toDomain() =
+    AppSettings(hfToken = hfToken, wifiOnly = wifiOnly ?: false)
 
-private fun AppSettings.toEntity() = AppSettingsEntity(hfToken = hfToken)
+private fun AppSettings.toEntity() = AppSettingsEntity(hfToken = hfToken, wifiOnly = wifiOnly)

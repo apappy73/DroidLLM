@@ -11,6 +11,7 @@
 
 #include <jni.h>
 #include <android/log.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -33,6 +34,7 @@
 #include "mtmd-helper.h"
 #include "mtmd.h"
 
+#include "android_accel_backend.h"
 #include "android_cpu_backend.h"
 
 #define LOG_TAG "DroidLlmJni"
@@ -102,6 +104,43 @@ std::string log_tail() {
     return g_log_tail;
 }
 
+// The acceleration device registered in JNI_OnLoad, or nullptr when the session has to run on the
+// CPU. A phone GPU shares memory with the CPU, so ggml classifies it as IGPU rather than GPU, and
+// both types have to be accepted here (docs/08-improvement-plan.md §2 A3).
+ggml_backend_dev_t acceleration_device() {
+    ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+    return dev != nullptr ? dev : ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
+}
+
+// Prefix reuse can be switched off at runtime to get the stateless prefill this engine used before
+// A1 back — the escape hatch for a device where reuse misbehaves, and how the spike A/Bs the two
+// paths (docs/08-improvement-plan.md §2 A1):
+//   adb shell setprop debug.droidllm.kv_reuse 0
+bool kv_cache_reuse_enabled() {
+    const prop_info * info = __system_property_find("debug.droidllm.kv_reuse");
+    if (info == nullptr) {
+        return true;
+    }
+    char value[PROP_VALUE_MAX] = {};
+    __system_property_read_callback(
+        info,
+        [](void * cookie, const char *, const char * property_value, uint32_t) {
+            strncpy(static_cast<char *>(cookie), property_value, PROP_VALUE_MAX - 1);
+        },
+        value);
+    return value[0] != '0';
+}
+
+// Length of the longest common prefix of two token sequences.
+size_t longest_common_prefix(const std::vector<llama_token> & a, const std::vector<llama_token> & b) {
+    const size_t limit = std::min(a.size(), b.size());
+    size_t common = 0;
+    while (common < limit && a[common] == b[common]) {
+        ++common;
+    }
+    return common;
+}
+
 struct Session {
     llama_model *       model = nullptr;
     llama_context *     ctx   = nullptr;
@@ -113,6 +152,11 @@ struct Session {
     int                 n_threads = 0;
     // Prompt tokens evaluated by the most recent generate(); read back for GenerateEvent.Stats.
     int                 n_prompt_tokens = 0;
+    // Every token whose KV entry is live, in position order: the last prompt plus everything decoded
+    // from it. The next turn reuses the longest common prefix with this instead of re-prefilling the
+    // whole conversation (docs/08-improvement-plan.md §2 A1). Emptied whenever the context is
+    // cleared in a way this bookkeeping cannot follow.
+    std::vector<llama_token> cached_tokens;
 };
 
 bool abort_callback(void * data) {
@@ -445,6 +489,10 @@ jint stream_tokens(JNIEnv * env, Session * session, llama_sampler * chain, jobje
             }
             break;
         }
+        // Only now is the token in the context, at position cached_tokens.size() — a token that was
+        // emitted but never decoded (end of turn, sink stop, decode failure) must stay out of the
+        // cache, or the next turn's prefix comparison would be off by one.
+        session->cached_tokens.push_back(token);
     }
     return result;
 }
@@ -507,6 +555,11 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM * /*vm*/, void * /*reserved*/) {
     // On Android the CPU backend is a set of separately built modules packaged inside the APK;
     // register the best one this device supports before any model is created.
     droidllm_load_android_cpu_backend();
+    // Likewise for the GPU/NPU backends, so a requested offload (n_gpu_layers) has a device to use.
+    // At startup only the backends safe by default are considered, so a session that never opts in
+    // runs on the CPU; the experimental ones are registered on demand in loadModel
+    // (docs/08-improvement-plan.md §2 A3).
+    droidllm_load_acceleration_backends(/*allow_experimental=*/false);
     LOGI("native library loaded (generation threads: %d)", detect_generation_threads());
     return JNI_VERSION_1_6;
 }
@@ -550,44 +603,71 @@ Java_com_droidllm_engine_impl_NativeBridge_loadModel(
 
     auto * session = new Session();
 
-    llama_model_params model_params = llama_model_default_params();
-    // CPU-only in this milestone: never try to place layers on a GPU backend.
-    model_params.n_gpu_layers = n_gpu_layers > 0 ? n_gpu_layers : 0;
-
-    llama_model * model = nullptr;
-    FILE *        model_file = nullptr;
-    if (n_paths == 1 && file_descriptors[0] >= 0) {
-        // The descriptor belongs to the caller's ParcelFileDescriptor, so this copy is the one
-        // closed below; llama.cpp does not take ownership of a FILE it is handed.
-        const int owned_fd = dup(file_descriptors[0]);
-        model_file = owned_fd >= 0 ? fdopen(owned_fd, "rb") : nullptr;
-        if (model_file == nullptr) {
-            if (owned_fd >= 0) {
-                close(owned_fd);
-            }
-            set_last_error("cannot open model from descriptor %d: %s", file_descriptors[0],
-                           strerror(errno));
-            delete session;
-            return kLoadFailed;
-        }
-        model = llama_model_load_from_file_ptr(model_file, model_params);
-    } else if (n_paths == 1) {
-        model = llama_model_load_from_file(file_paths[0].c_str(), model_params);
-    } else {
-        std::vector<const char *> raw_paths;
-        raw_paths.reserve(file_paths.size());
-        for (const std::string & path : file_paths) {
-            raw_paths.push_back(path.c_str());
-        }
-        model = llama_model_load_from_splits(raw_paths.data(), raw_paths.size(), model_params);
+    // Layers to offload to the GPU/NPU backend (docs/08-improvement-plan.md §2 A3): 0 keeps
+    // everything on the CPU, a negative value means "all layers", and a positive value is that many
+    // layers. A non-zero request is the user having opted in through the experimental GPU toggle, so
+    // it is the point at which the experimental backend may be registered - a default session never
+    // reaches here with a non-zero count. When nothing registers the request is dropped to 0, and a
+    // failed offloaded load is retried on the CPU, so a backend problem degrades rather than fails.
+    int gpu_layers = n_gpu_layers;
+    if (gpu_layers != 0 && acceleration_device() == nullptr) {
+        droidllm_load_acceleration_backends(/*allow_experimental=*/true);
     }
-    // Every read a load performs happens inside the call above: mapped weights outlive the
-    // descriptor on their own, and an unmapped load reads the tensors eagerly.
-    if (model_file != nullptr) {
-        fclose(model_file);
+    if (gpu_layers != 0 && acceleration_device() == nullptr) {
+        LOGW("no GPU backend registered; loading on the CPU (requested n_gpu_layers=%d)", n_gpu_layers);
+        gpu_layers = 0;
+    }
+
+    bool descriptor_open_failed = false;
+    auto load_from_source = [&](int layers) -> llama_model * {
+        llama_model_params model_params = llama_model_default_params();
+        model_params.n_gpu_layers = layers;
+
+        llama_model * loaded   = nullptr;
+        FILE *        model_file = nullptr;
+        if (n_paths == 1 && file_descriptors[0] >= 0) {
+            // The descriptor belongs to the caller's ParcelFileDescriptor, so this copy is the one
+            // closed below; llama.cpp does not take ownership of a FILE it is handed.
+            const int owned_fd = dup(file_descriptors[0]);
+            model_file = owned_fd >= 0 ? fdopen(owned_fd, "rb") : nullptr;
+            if (model_file == nullptr) {
+                if (owned_fd >= 0) {
+                    close(owned_fd);
+                }
+                set_last_error("cannot open model from descriptor %d: %s", file_descriptors[0],
+                               strerror(errno));
+                descriptor_open_failed = true;
+                return nullptr;
+            }
+            loaded = llama_model_load_from_file_ptr(model_file, model_params);
+        } else if (n_paths == 1) {
+            loaded = llama_model_load_from_file(file_paths[0].c_str(), model_params);
+        } else {
+            std::vector<const char *> raw_paths;
+            raw_paths.reserve(file_paths.size());
+            for (const std::string & path : file_paths) {
+                raw_paths.push_back(path.c_str());
+            }
+            loaded = llama_model_load_from_splits(raw_paths.data(), raw_paths.size(), model_params);
+        }
+        // Every read a load performs happens inside the call above: mapped weights outlive the
+        // descriptor on their own, and an unmapped load reads the tensors eagerly.
+        if (model_file != nullptr) {
+            fclose(model_file);
+        }
+        return loaded;
+    };
+
+    llama_model * model = load_from_source(gpu_layers);
+    if (model == nullptr && !descriptor_open_failed && gpu_layers != 0) {
+        LOGW("model load with %d GPU layers failed; retrying on the CPU", gpu_layers);
+        clear_log_tail();
+        model = load_from_source(0);
     }
     if (model == nullptr) {
-        set_last_error("llama_model_load_from_file failed: " + log_tail());
+        if (!descriptor_open_failed) {
+            set_last_error("llama_model_load_from_file failed: " + log_tail());
+        }
         delete session;
         return kLoadFailed;
     }
@@ -625,9 +705,9 @@ Java_com_droidllm_engine_impl_NativeBridge_loadModel(
         return kLoadFailed;
     }
 
-    LOGI("model loaded: ctx=%d threads=%d batch=%d ubatch=%d",
+    LOGI("model loaded: ctx=%d threads=%d batch=%d ubatch=%d gpu_layers=%d",
          n_ctx, ctx_params.n_threads, ctx_params.n_threads_batch,
-         static_cast<int>(ctx_params.n_ubatch));
+         static_cast<int>(ctx_params.n_ubatch), gpu_layers);
     return reinterpret_cast<jlong>(session);
 }
 
@@ -719,16 +799,51 @@ Java_com_droidllm_engine_impl_NativeBridge_generate(
     tokens.resize(static_cast<size_t>(n_tokens));
     session->n_prompt_tokens = n_tokens;
 
-    if (n_tokens + 1 > session->n_ctx) {
-        set_last_error("prompt uses %d of %d context tokens", n_tokens, session->n_ctx);
-        return kResultContextOverflow;
+    // ---- KV-cache reuse (docs/08-improvement-plan.md §2 A1) ------------------------------------
+    //
+    // The previous turn left the whole conversation in the context, so instead of clearing it and
+    // re-prefilling every token again, keep the longest common prefix and decode only what follows
+    // it. Time-to-first-token then stops growing with chat length. The prefix is compared as token
+    // ids produced by the chat template, never as text, so a re-rendered or edited turn simply
+    // shortens the prefix instead of leaving stale KV behind.
+    llama_memory_t memory = llama_get_memory(session->ctx);
+    const bool reuse = kv_cache_reuse_enabled();
+
+    int n_reuse = 0;
+    if (reuse) {
+        const size_t common = longest_common_prefix(session->cached_tokens, tokens);
+        // The final prompt token is always decoded again: its logits are what sampling starts from.
+        n_reuse = static_cast<int>(std::min(common, tokens.size() - 1));
     }
 
-    // The context window caps how many tokens this turn can still produce; hitting it is a normal
-    // MAX_TOKENS finish, not a decode error.
-    const int n_ctx_left = session->n_ctx - n_tokens;
+    // When the prompt no longer fits, slide the window forward rather than failing the turn. That
+    // needs a cache whose positions can be shifted; a recurrent one cannot, and the turn overflows.
+    int n_discard = 0;
+    if (n_tokens + 1 > session->n_ctx) {
+        if (!reuse || !llama_memory_can_shift(memory)) {
+            set_last_error("prompt uses %d of %d context tokens", n_tokens, session->n_ctx);
+            return kResultContextOverflow;
+        }
+        n_discard = n_tokens + 1 - session->n_ctx;
+    }
 
-    llama_memory_clear(llama_get_memory(session->ctx), /*data=*/true);
+    // Only tokens [n_start, n_tokens) still have to be decoded. Whatever the cache keeps of them
+    // must land at positions [0, n_start - n_discard), which is where the prompt is now written.
+    const int n_start = std::max(n_reuse, n_discard);
+    if (n_reuse > n_discard) {
+        llama_memory_seq_rm(memory, /*seq_id=*/0, n_reuse, /*p1=*/-1);
+        if (n_discard > 0) {
+            llama_memory_seq_add(memory, /*seq_id=*/0, n_discard, n_reuse, -n_discard);
+        }
+    } else {
+        // Nothing survives the prefix comparison or the window roll: the stateless path.
+        llama_memory_clear(memory, /*data=*/true);
+    }
+    session->cached_tokens.assign(tokens.begin() + n_discard, tokens.begin() + n_start);
+
+    // A rolled window leaves fewer positions for generation; hitting that is a normal MAX_TOKENS
+    // finish, not a decode error.
+    const int n_ctx_left = session->n_ctx - (n_tokens - n_discard);
 
     const SamplingConfig cfg{
         max_tokens, temperature, top_k, top_p, min_p,
@@ -740,14 +855,14 @@ Java_com_droidllm_engine_impl_NativeBridge_generate(
     llama_batch batch = llama_batch_init(n_batch, /*embd=*/0, /*n_seq_max=*/1);
 
     jint result = kResultEndOfText;
-    int  n_pos  = 0;
+    int  n_pos  = n_start - n_discard;
 
     // Prompt: decode in n_batch-sized chunks, asking for logits only on the final token.
-    for (int i = 0; i < n_tokens; i += n_batch) {
+    for (int i = n_start; i < n_tokens; i += n_batch) {
         const int chunk = std::min(n_batch, n_tokens - i);
         for (int j = 0; j < chunk; ++j) {
             batch.token[j]      = tokens[static_cast<size_t>(i + j)];
-            batch.pos[j]        = i + j;
+            batch.pos[j]        = (i + j) - n_discard;
             batch.n_seq_id[j]   = 1;
             batch.seq_id[j][0]  = 0;
             batch.logits[j]     = (i + j == n_tokens - 1) ? 1 : 0;
@@ -764,6 +879,10 @@ Java_com_droidllm_engine_impl_NativeBridge_generate(
             }
             break;
         }
+        // The chunk is in the context now, so mirror it: without this the prompt tail would be live in
+        // the KV but absent from cached_tokens, and the next turn's prefix comparison would miss it.
+        session->cached_tokens.insert(session->cached_tokens.end(),
+                                      tokens.begin() + i, tokens.begin() + i + chunk);
     }
 
     if (result == kResultEndOfText) {
@@ -817,8 +936,7 @@ Java_com_droidllm_engine_impl_NativeBridge_loadProjector(
     mtmd_context_params params = mtmd_context_params_default();
     // CPU-only build, so the projector runs on the CPU unless a GPU backend was compiled in and the
     // caller asked for the offload (docs/04-engine-api.md §3, docs/05-native-build.md §5).
-    params.use_gpu = offload_to_gpu == JNI_TRUE &&
-                     ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) != nullptr;
+    params.use_gpu = offload_to_gpu == JNI_TRUE && acceleration_device() != nullptr;
     params.n_threads = session->n_threads;
     // Our own llama_perf_context_print already reports decode throughput; mtmd's would double up.
     params.print_timings = false;
@@ -980,7 +1098,13 @@ Java_com_droidllm_engine_impl_NativeBridge_generateMultimodal(
     }
     const int n_ctx_left = session->n_ctx - static_cast<int>(n_prompt_tokens);
 
+    // A turn with images cannot reuse the cache: mtmd expands each image into a variable number of
+    // tokens, so the positions this prompt lands at bear no relation to the text-path cache. Clear
+    // both the context and the bookkeeping so the next turn prefills cleanly instead of comparing a
+    // stale transcript (docs/08-improvement-plan.md §2 A1: "disable reuse when the turn carries
+    // images ... and fall back to a full clear").
     llama_memory_clear(llama_get_memory(session->ctx), /*data=*/true);
+    session->cached_tokens.clear();
 
     const SamplingConfig cfg{
         max_tokens, temperature, top_k, top_p, min_p,
@@ -1009,6 +1133,10 @@ Java_com_droidllm_engine_impl_NativeBridge_generateMultimodal(
 
     const jint result = stream_tokens(env, session, chain, sink, cfg, n_ctx_left, batch,
                                       static_cast<int>(n_past));
+
+    // stream_tokens appended the generated tokens, but they sit after the image chunks and cannot
+    // seed a text turn's prefix comparison — drop them so the next turn starts from a full clear.
+    session->cached_tokens.clear();
 
     llama_perf_context_print(session->ctx);
 

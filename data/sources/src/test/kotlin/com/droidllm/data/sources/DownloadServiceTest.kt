@@ -124,9 +124,9 @@ class DownloadServiceTest {
     }
 
     @Test
-    fun `the in-flight notification offers a cancel action that pauses the job`() {
+    fun `the in-flight notification offers a pause action that stops the job`() {
         val (modelId, fileId) = runBlocking { registerModel() }
-        // Trickle the body so the transfer is still running when the cancel is delivered.
+        // Trickle the body so the transfer is still running when the pause is delivered.
         server.enqueue(ok(ByteArray(128 * 1024)).throttleBody(4 * 1024, 100, TimeUnit.MILLISECONDS))
 
         val request = request(modelId, fileId)
@@ -139,15 +139,15 @@ class DownloadServiceTest {
         val actions = shadowOf(context.getSystemService(NotificationManager::class.java))
             .allNotifications.last().actions.orEmpty()
         assertTrue(
-            "expected a cancel action, got ${actions.map { it.title }}",
-            actions.any { it.title.toString() == "Cancel" },
+            "expected a pause action, got ${actions.map { it.title }}",
+            actions.any { it.title.toString() == "Pause" },
         )
 
-        controller.get().onStartCommand(DownloadService.cancelIntentFor(context, request), 0, 1)
+        controller.get().onStartCommand(DownloadService.pauseIntentFor(context, modelId), 0, 1)
 
         assertEquals(DownloadStatus.PAUSED, runBlocking { awaitSettledJob(modelId) }.status)
-        val texts = runBlocking { awaitNotificationTexts { it == "Download cancelled" } }
-        assertTrue("expected a cancellation notification, got $texts", texts.any { it == "Download cancelled" })
+        val texts = runBlocking { awaitNotificationTexts { it == "Download paused" } }
+        assertTrue("expected a pause notification, got $texts", texts.any { it == "Download paused" })
     }
 
     // --- fixtures ------------------------------------------------------------------------------

@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.droidllm.core.model.DeviceProfile
+import com.droidllm.core.model.DownloadStatus
 import com.droidllm.core.model.FileRole
 import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.ModelRecommender
@@ -149,6 +150,8 @@ fun ModelRepositoryRoute(
         onDownloadWithProjector = viewModel::downloadWithProjector,
         onLoadModel = onLoadModel,
         onRemoveModel = { id -> onBeforeRemove(id) { viewModel.removeModel(id) } },
+        onPauseDownload = viewModel::pauseDownload,
+        onResumeDownload = viewModel::resumeDownload,
         onDismissMessage = viewModel::dismissMessage,
     )
 }
@@ -172,6 +175,10 @@ fun ModelRepositoryScreen(
     onDownloadWithProjector: (RemoteFile, RemoteFile) -> Unit,
     onLoadModel: (Long) -> Unit,
     onRemoveModel: (Long) -> Unit,
+    /** Stops a running transfer, leaving it resumable (`docs/08-improvement-plan.md` §3.3 B9). */
+    onPauseDownload: (Long) -> Unit,
+    /** Restarts a paused transfer from its partial file. */
+    onResumeDownload: (Long) -> Unit,
     onDismissMessage: () -> Unit,
 ) {
     var sourceMenu by remember { mutableStateOf(false) }
@@ -275,6 +282,8 @@ fun ModelRepositoryScreen(
                     downloads = state.downloads,
                     onLoadModel = onLoadModel,
                     onRemoveModel = { modelToRemove = it },
+                    onPauseDownload = onPauseDownload,
+                    onResumeDownload = onResumeDownload,
                 )
             }
 
@@ -500,6 +509,8 @@ private fun ModelCard(
     downloads: Map<Long, DownloadProgress>,
     onLoadModel: (Long) -> Unit,
     onRemoveModel: (LocalModel) -> Unit,
+    onPauseDownload: (Long) -> Unit,
+    onResumeDownload: (Long) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -516,6 +527,8 @@ private fun ModelCard(
                 download = downloads[model.id],
                 onLoadModel = onLoadModel,
                 onRemove = { onRemoveModel(model) },
+                onPause = { onPauseDownload(model.id) },
+                onResume = { onResumeDownload(model.id) },
             )
         }
     }
@@ -528,10 +541,16 @@ private fun ModelRow(
     download: DownloadProgress?,
     onLoadModel: (Long) -> Unit,
     onRemove: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
 ) {
     val isLoaded = model.id == loadedModelId
     val isProjector = model.projectorType != null
     val canLoad = model.state == ModelState.READY && !isProjector
+    // A paused transfer keeps `ModelState.DOWNLOADING` (that is what makes it resumable), so the two
+    // are told apart by the job row's status rather than the model's (`docs/08-improvement-plan.md` §3.3 B9).
+    val paused = download?.status == DownloadStatus.PAUSED
+    val transferring = model.state == ModelState.DOWNLOADING && !paused
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -599,6 +618,11 @@ private fun ModelRow(
                             trackColor = PanelRaised,
                         )
                     }
+                    // Bytes, rate and time left under the bar, so a large transfer reads as progress
+                    // rather than a stalled bar (`docs/08-improvement-plan.md` §3.3 B9).
+                    downloadProgressText(download, total)?.let {
+                        Text(it, color = MutedText, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -612,7 +636,8 @@ private fun ModelRow(
             when {
                 isLoaded -> SmallAction("Loaded", enabled = false)
                 canLoad -> SmallAction("Load", primary = true) { onLoadModel(model.id) }
-                model.state == ModelState.DOWNLOADING -> SmallAction("Working", enabled = false)
+                transferring -> SmallAction("Pause") { onPause() }
+                paused -> SmallAction("Resume", primary = true) { onResume() }
                 else -> SmallAction(if (isProjector) "Paired" else "Details", enabled = false)
             }
             // Removing an installed model is here, next to Load, so a model can be freed from the
@@ -1238,6 +1263,30 @@ internal fun formatBytes(bytes: Long): String {
 
 private fun formatTokenCount(count: Int): String =
     if (count >= 1000) "${count / 1000}k" else count.toString()
+
+/**
+ * The line under a transfer's progress bar: how much has landed, how fast, and how long is left
+ * (`docs/08-improvement-plan.md` §3.3 B9). A paused transfer says so rather than showing a rate that
+ * has gone stale, and any part that is not yet known — the total, the rate — is simply left out.
+ */
+private fun downloadProgressText(download: DownloadProgress, total: Long?): String? {
+    val done = formatBytes(download.downloadedBytes)
+    if (download.status == DownloadStatus.PAUSED) {
+        return if (total != null) "Paused · $done of ${formatBytes(total)}" else "Paused · $done downloaded"
+    }
+    val base = if (total != null) "$done of ${formatBytes(total)}" else "$done downloaded"
+    val rate = download.bytesPerSecond?.takeIf { it > 0L } ?: return base
+    val left = total?.let { (it - download.downloadedBytes).coerceAtLeast(0L) }
+    val eta = left?.let { formatEta(it / rate) }
+    return if (eta != null) "$base · ${formatBytes(rate)}/s · $eta left" else "$base · ${formatBytes(rate)}/s"
+}
+
+/** A coarse "time left", matching the wording of the download notification. */
+private fun formatEta(seconds: Long): String = when {
+    seconds < 60L -> "${seconds}s"
+    seconds < 3_600L -> "${seconds / 60L}m ${seconds % 60L}s"
+    else -> "${seconds / 3_600L}h ${(seconds % 3_600L) / 60L}m"
+}
 
 /**
  * The quantisation a remote GGUF file advertises in its name (`model-Q4_K_M.gguf` → `Q4_K_M`), or

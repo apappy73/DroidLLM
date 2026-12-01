@@ -1,5 +1,6 @@
 package com.droidllm.data.store
 
+import com.droidllm.core.model.AccelerationMode
 import com.droidllm.core.model.RuntimeSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -21,9 +22,18 @@ class RuntimeSettingsRepository(private val db: DroidLlmDatabase) {
 private fun RuntimeSettingsEntity.toDomain() = RuntimeSettings(
     nThreads = nThreads,
     contextLength = contextLength,
+    // A null or unrecognised name (a row written by a newer build, then downgraded) reads as AUTO.
+    acceleration = runCatching { AccelerationMode.valueOf(acceleration.orEmpty()) }
+        .getOrDefault(AccelerationMode.AUTO),
+    // A row written before the flag existed has null here; absence means "off".
+    experimentalVulkan = experimentalVulkan ?: false,
+    gpuLayers = gpuLayers,
 )
 
 private fun RuntimeSettings.toEntity() = RuntimeSettingsEntity(
     nThreads = nThreads,
     contextLength = contextLength,
+    acceleration = acceleration.name,
+    gpuLayers = gpuLayers,
+    experimentalVulkan = experimentalVulkan,
 )

@@ -8,7 +8,7 @@ plugins {
 // The native runtime is the PrismML fork of llama.cpp (docs/05-native-build.md §1). Its sources are
 // fetched as a tarball of the pinned commit into the module's build dir and wired in with CMake
 // `add_subdirectory` — no submodules, so the build is reproducible from the commit SHA alone.
-val llamaCppCommit = "d7b28968306207fd176e7ff10796ccb6be607865"
+val llamaCppCommit = "41c86f7d6d0ab27c5d0529958d7ee7aa3091309f"
 val llamaCppUrl = "https://github.com/PrismML-Eng/llama.cpp/archive/$llamaCppCommit.tar.gz"
 val llamaCppDir = layout.buildDirectory.dir("thirdparty/llama.cpp")
 
@@ -18,6 +18,17 @@ val llamaCppDir = layout.buildDirectory.dir("thirdparty/llama.cpp")
 val cpuVariants = providers.gradleProperty("droidllm.android.cpuVariants")
     .map { it.toBoolean() }
     .orElse(true)
+
+// Build ggml's Vulkan backend so the Adreno GPU can run the flagship low-bit models
+// (docs/08-improvement-plan.md §2 A3). On by default; `-Pdroidllm.android.vulkan=false` leaves it
+// out. The C++ Vulkan headers the NDK sysroot lacks come from Khronos Vulkan-Headers.
+val vulkan = providers.gradleProperty("droidllm.android.vulkan")
+    .map { it.toBoolean() }
+    .orElse(true)
+
+val vulkanHeadersTag = "v1.3.275"
+val vulkanHeadersUrl = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/$vulkanHeadersTag.tar.gz"
+val vulkanHeadersDir = layout.buildDirectory.dir("thirdparty/vulkan-headers")
 
 val fetchLlamaCpp = tasks.register("fetchLlamaCpp") {
     description = "Downloads the pinned PrismML llama.cpp fork sources used by :engine:impl."
@@ -55,6 +66,42 @@ val fetchLlamaCpp = tasks.register("fetchLlamaCpp") {
     }
 }
 
+val fetchVulkanHeaders = tasks.register("fetchVulkanHeaders") {
+    description = "Downloads the Khronos Vulkan-Headers the ggml Vulkan backend needs."
+    group = "build"
+
+    val destination = vulkanHeadersDir
+    val archive = layout.buildDirectory.file("thirdparty/download/Vulkan-Headers-$vulkanHeadersTag.tar.gz")
+    outputs.dir(destination)
+
+    doLast {
+        val target = destination.get().asFile
+        if (target.resolve("include/vulkan/vulkan.hpp").isFile) return@doLast
+
+        target.deleteRecursively()
+        target.mkdirs()
+
+        val tarball = archive.get().asFile
+        tarball.parentFile.mkdirs()
+        if (!tarball.isFile) {
+            logger.lifecycle("Downloading $vulkanHeadersUrl")
+            uri(vulkanHeadersUrl).toURL().openStream().use { input ->
+                tarball.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+
+        copy {
+            from(tarTree(resources.gzip(tarball)))
+            into(target)
+            // GitHub tarballs wrap the tree in a single "<repo>-<tag>/" directory.
+            eachFile {
+                relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray())
+            }
+            includeEmptyDirs = false
+        }
+    }
+}
+
 android {
     namespace = "com.droidllm.engine.impl"
     compileSdk = 35
@@ -62,6 +109,10 @@ android {
 
     defaultConfig {
         minSdk = 35
+
+        // On-device tests (src/androidTest) drive the JNI engine directly, e.g. the A1 KV-cache
+        // reuse spike in docs/08-improvement-plan.md §2.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // v1 ships arm64-v8a only (docs/05-native-build.md §4).
         ndk {
@@ -76,6 +127,11 @@ android {
                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
                     // Runtime-selected ggml CPU variants (docs/05-native-build.md §5).
                     "-DDROIDLLM_ANDROID_CPU_VARIANTS=${if (cpuVariants.get()) "ON" else "OFF"}",
+                    // GPU acceleration through ggml's Vulkan backend (docs/05-native-build.md §5,
+                    // docs/08-improvement-plan.md §2 A3).
+                    "-DDROIDLLM_ANDROID_VULKAN=${if (vulkan.get()) "ON" else "OFF"}",
+                    "-DDROIDLLM_VULKAN_HEADERS_DIR=" +
+                        vulkanHeadersDir.get().asFile.resolve("include").invariantSeparatorsPath,
                 )
             }
         }
@@ -101,6 +157,9 @@ kotlin {
 // CMake cannot configure until the fork sources exist on disk.
 tasks.matching { it.name.startsWith("configureCMake") }.configureEach {
     dependsOn(fetchLlamaCpp)
+    if (vulkan.get()) {
+        dependsOn(fetchVulkanHeaders)
+    }
 }
 
 dependencies {
@@ -109,4 +168,9 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    // On-device tests that exercise the real native engine (docs/08-improvement-plan.md §2 A1).
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
 }

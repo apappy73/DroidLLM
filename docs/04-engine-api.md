@@ -28,7 +28,8 @@ interface InferenceEngine {
     suspend fun unload(session: Session)
 }
 
-// The whole conversation is resent every turn; the engine is stateless (see §1.1).
+// The whole conversation is resent every turn, but the engine reuses its KV cache across turns
+// (see §1.1); reuse is an optimisation, so the caller still sends the full transcript.
 data class Prompt(val turns: List<ChatTurn>, val system: String? = null)
 
 data class ChatTurn(
@@ -54,11 +55,21 @@ sealed interface GenerateEvent {
 API adds `MessageRole.wireName()` (`"user"` / `"assistant"`), the spelling llama.cpp's chat templates
 expect.
 
-The engine is **stateless between calls**: it clears its KV cache at the start of every generation, so
-it holds no memory of earlier turns. The caller therefore resends the *entire* conversation each turn
-— `Prompt.turns` is oldest-first and always ends with the turn to answer — and native renders all of
-it through the model's chat template before decoding. There is no server-side conversation state to
-keep in sync and no cross-turn KV reuse (a context-shift design is an open item, §8).
+The caller still resends the *entire* conversation every turn — `Prompt.turns` is oldest-first and
+always ends with the turn to answer — and native renders all of it through the model's chat template
+before decoding. The engine is **no longer stateless**, though: it keeps the KV cache between turns and
+reuses it (`docs/08-improvement-plan.md` §2 A1). Each `generate` renders the conversation to token
+ids, finds the longest common prefix with the ids it evaluated last time, trims the cache to that
+prefix (`llama_memory_seq_rm`) and decodes only the remainder, so time-to-first-token stops growing
+with chat length. When the window fills it rolls the cache forward (`llama_memory_seq_add`) instead of
+failing the turn.
+
+Reuse is a pure optimisation and never part of the contract: the caller must still resend the full
+transcript, and an edited or re-rendered earlier turn simply shortens the shared prefix. A turn that
+carries images **disables reuse** and clears the cache (mtmd expands each image into a variable number
+of tokens, so its positions cannot be reconciled with the text path); the next text turn then prefills
+in full. Reuse can also be switched off at runtime — `adb shell setprop debug.droidllm.kv_reuse 0` —
+to get the pre-A1 stateless prefill.
 
 Across JNI the turns are passed as two parallel arrays:
 
@@ -179,6 +190,6 @@ reach the UI, so the user always sees actionable copy.
 ## 8. Open items (verify against the pinned commit)
 
 - Exact mtmd calls: create context from projector, add image bitmap, tokenize to chunks, eval chunks.
-- Whether context-shift / KV-cache reuse across turns is available and how it interacts with image
-  chunks.
+- Context-shift / KV-cache reuse across turns — **done** (`docs/08-improvement-plan.md` §2 A1): reuse
+  uses `llama_memory_seq_rm` / `llama_memory_seq_add` and image turns opt out with a full clear (§1.1).
 - GPU offload knobs and the projector-offload flag (`--no-mmproj-offload` equivalent).

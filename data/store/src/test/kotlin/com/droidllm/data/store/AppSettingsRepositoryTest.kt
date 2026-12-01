@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,5 +63,37 @@ class AppSettingsRepositoryTest {
         repository.save(AppSettings(hfToken = "hf_read_token"))
         repository.save(AppSettings(hfToken = null))
         assertNull(repository.observe().first().hfToken)
+    }
+
+    @Test
+    fun `wifi-only defaults to off and round-trips`() = runTest {
+        assertFalse(repository.observe().first().wifiOnly)
+
+        repository.save(AppSettings(wifiOnly = true))
+        assertTrue(repository.observe().first().wifiOnly)
+
+        repository.save(AppSettings(wifiOnly = false))
+        assertFalse(repository.observe().first().wifiOnly)
+    }
+
+    @Test
+    fun `saving the token leaves the wifi-only preference alone`() = runTest {
+        repository.save(AppSettings(wifiOnly = true))
+
+        repository.save(repository.current().copy(hfToken = "hf_read_token"))
+
+        val settings = repository.observe().first()
+        assertEquals("hf_read_token", settings.hfToken)
+        assertTrue(settings.wifiOnly)
+    }
+
+    @Test
+    fun `current reads the saved row without waiting for the flow`() = runTest {
+        repository.save(AppSettings(hfToken = "hf_x", wifiOnly = true))
+
+        val settings = repository.current()
+
+        assertEquals("hf_x", settings.hfToken)
+        assertTrue(settings.wifiOnly)
     }
 }

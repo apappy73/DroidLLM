@@ -119,12 +119,61 @@ Cost: the seven stripped CPU variant modules total **~7 MB** in the APK (each ~1
 ~5 MB unstripped); only one is resident per device. `liblog`-style mmap keeps the unused ones out of
 RSS. (Measured from the debug build; the earlier "~29 MB" figure counted *unstripped* modules.)
 
-### GPU
+### GPU — Vulkan (Tier 2 of the acceleration ladder)
 
-- Start **CPU-first** for the spike (predictable, no driver variance).
-- Add **Vulkan** (`-DGGML_VULKAN=ON`) as an opt-in backend behind a runtime toggle, and support
-  offloading the LM while keeping the projector on CPU (`--no-mmproj-offload` equivalent) for devices
-  with tight GPU memory.
+`DROIDLLM_ANDROID_VULKAN` (default **ON**) builds ggml's Vulkan backend (`-DGGML_VULKAN=ON`, Gradle
+`-Pdroidllm.android.vulkan=false` to leave it out) so an Adreno GPU can run the flagship low-bit
+models ([08-improvement-plan.md §2 A3](./08-improvement-plan.md)). Vulkan is the **Tier 2** backend
+and, per the S-A3 capability finding, the **only** backend that accelerates the fork's `PQ2_0` /
+`PTQ1_0` weights — the Adreno OpenCL path (Tier 1) handles `Q1_0` only and the Hexagon NPU (Tier 3)
+has no low-bit Prism types, so those tiers are not built yet.
+
+What this needs beyond the fork sources:
+
+- **Vulkan C++ headers.** The NDK sysroot ships only the C headers, but ggml's backend includes
+  `vulkan/vulkan.hpp`. `fetchVulkanHeaders` downloads **Khronos Vulkan-Headers v1.3.275** and its
+  `include/` is passed in as `DROIDLLM_VULKAN_HEADERS_DIR`.
+- **Shaders.** ggml compiles its compute shaders at build time with the NDK's own `glslc.exe`
+  (`<NDK>/shader-tools/windows-x86_64/`), using the SPIR-V headers under
+  `<NDK>/sources/third_party/shaderc/third_party/spirv-tools/external/spirv-headers/include`.
+- **Host tool.** The shader step needs a *host* `vulkan-shaders-gen` executable, built as an
+  `ExternalProject`. On a Windows host it is compiled with MSVC; the generated toolchain file sets
+  `INCLUDE`/`LIB` so `cl.exe` finds its runtimes and pins `CMAKE_MAKE_PROGRAM` to Ninja (otherwise the
+  host try-compile fails with `LNK1104: impossibile aprire il file 'LIBCMT.lib'`, or an empty make
+  command).
+
+**Module loading.** Because the CPU variants already force `GGML_BACKEND_DL=ON` +
+`BUILD_SHARED_LIBS=ON` (§ above), Vulkan is built as a separate loadable module, `libggml-vulkan.so`.
+It is **not** linked into `libdroidllm_jni.so`; `android_accel_backend.cpp` opens it by name at load
+time, exactly as `android_cpu_backend.cpp` does for the CPU variants:
+
+- `JNI_OnLoad` calls `droidllm_load_acceleration_backends(/*allow_experimental=*/false)` right after
+  `droidllm_load_android_cpu_backend()`. Only backends that are safe by default are considered there,
+  so a session that never opts in stays on the CPU.
+- The experimental backends (Vulkan) are registered **on demand**: when `loadModel` is handed a
+  non-zero `n_gpu_layers` — which only happens once the user has switched on the runtime screen's
+  experimental GPU toggle — it calls the loader again with `allow_experimental = true`.
+- The loader scores each candidate module with its exported `ggml_backend_score()` and registers the
+  best with `ggml_backend_load(path)`. `DROIDLLM_ACCEL_BACKEND` overrides the pick (test/benchmark
+  only).
+- The loader is compiled in only when `DROIDLLM_ANDROID_VULKAN AND GGML_BACKEND_DL` hold
+  (`DROIDLLM_ANDROID_ACCEL_BACKENDS`); with a statically linked backend ggml registers it itself and
+  the loader is a no-op.
+
+**Offload.** `n_gpu_layers` drives how much of the LM runs on the GPU: `0` is all-CPU, a negative
+value means "every layer", and a positive value is that many layers (`llama-model.cpp`). The count
+comes from the runtime setting and is `0` unless the experimental GPU toggle is on — offloading is
+opt-in and the accelerator is never auto-selected, because on this Adreno 644 the driver aborts the
+process during compute-pipeline creation (`createComputePipeline` → `VK_ERROR_UNKNOWN`, then an
+uncaught `vk::UnknownError`) instead of failing the load. When nothing registers the request is
+dropped to `0`, and a *failed* offloaded load is retried on the CPU. The vision projector stays on the
+CPU unless the caller asks for its offload *and* a GPU backend is registered (`loadProjector`'s
+`offload_to_gpu`).
+
+Open items: the Adreno OpenCL (Tier 1) and Hexagon NPU (Tier 3) backends are not built. OpenCL was
+evaluated and dropped: `/vendor/lib64/libOpenCL.so` exists and is listed in
+`/vendor/etc/public.libraries.txt`, but the app's linker namespace neither searches `/vendor/lib64`
+nor permits that path, so the driver is unreachable from an unprivileged app.
 
 ## 6. Reproducibility & CI
 
@@ -149,6 +198,9 @@ RSS. (Measured from the debug build; the earlier "~29 MB" figure counted *unstri
 - [ ] CPU variant selected matches the device (logcat `JNI_OnLoad` line) and decode runs without a
       `SIGILL` on a device below the top variant's feature level.
 - [ ] arm64-v8a smoke: text `Q4_K_M`, `Q2_0`, and `PQ2_0` load and generate.
+- [ ] Vulkan smoke: `PQ2_0` loads with a GPU offload (logcat `DroidLlmAccel` line reports the
+      registered `libggml-vulkan.so`; `gpu_layers>0` in the model-load line) and generates faster than
+      the same run on CPU; a device without a Vulkan driver still loads on the CPU.
 - [ ] Vision smoke: `qwen3vl_merger` (device-verified, spike §11.5 C1–C3) and, once fixtures land,
       `qwen2vl_merger`/`gemma3` projectors load and describe an image.
 - [ ] Peak RSS measured with/without projector (feeds the memory estimator constants).

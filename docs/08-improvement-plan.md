@@ -21,24 +21,24 @@ Every native item assumes the pinned PrismML build
 
 ## 1. Sequencing
 
-| Phase | Item | Type | Device spike? |
-|---|---|---|---|
-| A | A1 KV-cache reuse / prefix caching | native | **yes** |
-| A | A2 Live progress (Reading → n tok/s) | Kotlin | no |
-| A | A3 Acceleration backend ladder (OpenCL → Vulkan → Hexagon NPU) | native + build | **yes** |
-| A | A4 "Works on your device" + fits badge | Kotlin | no |
-| B | B5 Multi-line composer | Compose | no |
-| B | B8 Remote projector auto-pairing | Kotlin | no |
-| B | B9 Download resilience (speed/ETA, Wi-Fi-only, disk check, pause/resume, resume-on-launch) | Kotlin + store | no |
-| C | C1 Voice input + read-aloud | Compose | no |
-| C | C2 Model move / export (unload if loaded) | Kotlin | no |
-| C | C3 Thermal / battery awareness | Kotlin | no |
-| D | D1 Memory-pressure handling (`ComponentCallbacks2`) | Kotlin + engine | no |
-| D | D2 Wire `enableThinking` | native | no |
-| D | D3 Emit `UnsupportedQuantization` | native | no |
-| D | D4 Calibrate memory estimate + "Try anyway" | Kotlin | partial |
-| D | D5 KV-cache quantization | native | no |
-| E | E1 User-message edit / copy (user feedback) | Compose | no |
+| Phase | Item | Type | Device spike? | Status |
+|---|---|---|---|---|
+| A | A1 KV-cache reuse / prefix caching | native | **yes** | Done — 15.2× TTFT drop at turn 15 (§2 A1) |
+| A | A2 Live progress (Reading → n tok/s) | Kotlin | no | Done |
+| A | A3 Acceleration backend ladder (OpenCL → Vulkan → Hexagon NPU) | native + build | **yes** | Partial — Vulkan experimental (default off), OpenCL dropped, Hexagon deferred; on-device A/B owed (§2 A3) |
+| A | A4 "Works on your device" + fits badge | Kotlin | no | Done |
+| B | B5 Multi-line composer | Compose | no | Done |
+| B | B8 Remote projector auto-pairing | Kotlin | no | Done |
+| B | B9 Download resilience (speed/ETA, Wi-Fi-only, disk check, pause/resume, resume-on-launch) | Kotlin + store | no | Done (§3.3) |
+| C | C1 Voice input + read-aloud | Compose | no | Not started |
+| C | C2 Model move / export (unload if loaded) | Kotlin | no | Not started |
+| C | C3 Thermal / battery awareness | Kotlin | no | Not started |
+| D | D1 Memory-pressure handling (`ComponentCallbacks2`) | Kotlin + engine | no | Not started |
+| D | D2 Wire `enableThinking` | native | no | Not started |
+| D | D3 Emit `UnsupportedQuantization` | native | no | Not started |
+| D | D4 Calibrate memory estimate + "Try anyway" | Kotlin | partial | Not started |
+| D | D5 KV-cache quantization | native | no | Not started |
+| E | E1 User-message edit / copy (user feedback) | Compose | no | Done |
 
 **Rules of engagement**
 
@@ -48,8 +48,9 @@ Every native item assumes the pinned PrismML build
 - A3 consumes the same GGUF on every tier — it must not touch the store, router, parser or projector
   pairing (see the engine verdict in §10).
 - Pure-Kotlin items (A2, A4, B5, B8, E1) can proceed in parallel with the spikes.
-- **One schema change total:** `MIGRATION_4_5` (adds `app_settings.wifiOnly`) — bundle B9 with it,
-  nothing else. B9's resume-on-launch needs *no* schema change (see §3.3).
+- **One schema change total:** an `ALTER TABLE app_settings` migration adds `wifiOnly` for B9 —
+  delivered as `MIGRATION_6_7`, since A3 already consumed `MIGRATION_4_5` / `MIGRATION_5_6`; nothing
+  else changes. B9's resume-on-launch needs *no* schema change (see §3.3).
 
 ---
 
@@ -70,8 +71,21 @@ Every native item assumes the pinned PrismML build
   [VisionEngine.kt](../engine/impl/src/main/kotlin/com/droidllm/engine/impl/VisionEngine.kt),
   [04-engine-api.md §1.1](./04-engine-api.md).
 - **Spike:** prove prefix reuse on the REA-NX9; confirm the exact seq-rm API name at the pinned commit;
-  keep a stateless fallback path behind a flag.
+  keep a stateless fallback path behind a flag. **Done** — the API is `llama_memory_seq_rm` /
+  `llama_memory_seq_add` / `llama_memory_can_shift` on the `llama_memory_t` from `llama_get_memory`;
+  the stateless fallback is the runtime property `debug.droidllm.kv_reuse=0` (no rebuild needed).
 - **Verify:** TTFT on turns 1 / 5 / 15 shows a large, monotonic drop; correctness unchanged.
+  **Done** — `KvCacheReuseDeviceTest` (REA-NX9, Ternary-Bonsai-2-4B-PQ2_0, ctx 2048, greedy), same
+  15-turn conversation run as a fresh session per turn (baseline) vs. one long-lived session (reuse):
+
+  | turn | baseline TTFT | reuse TTFT |
+  |---|---|---|
+  | 1 | 2555 ms | 2881 ms |
+  | 5 | 13519 ms | 4040 ms |
+  | 15 | 37409 ms | 2456 ms |
+
+  Reuse stays flat (≈2.4–4.0 s) while the full re-prefill grows ≈14.6× across the run — a **15.2×
+  drop at turn 15** — and every turn's greedy output was bit-identical to the baseline.
 - **Risk:** mtmd + prefix interaction; tokenizer drift between turns. Mitigate by comparing the
   template-rendered token ids, not the raw text.
 
@@ -141,6 +155,35 @@ Every native item assumes the pinned PrismML build
   Snapdragon-only path to Hexagon NPU before hand-rolling `ggml-hexagon` glue — it internally dispatches
   to llama.cpp (GGUF on CPU/GPU/NPU) and still consumes the same GGUF.
 
+- **Progress — Vulkan experimental (implemented):**
+  - **S-A3c outcome.** Only **Vulkan** accelerates the fork's low-bit weights (`PQ2_0` / `PTQ1_0`); the
+    Adreno OpenCL backend supports `Q1_0` only, and Hexagon has no low-bit Prism types.
+  - **S-A3a outcome.** The Vulkan shader-build path is established: the NDK's `glslc.exe` + SPIR-V
+    headers generate the shaders, and a host `vulkan-shaders-gen` is built with MSVC through an
+    `ExternalProject` (see [05-native-build.md §5](./05-native-build.md)). `DROIDLLM_ANDROID_VULKAN`
+    (default ON) produces `libggml-vulkan.so` as a separate loadable module.
+  - **Driver outcome (this device).** The Adreno 644 Vulkan driver rejects compute-pipeline creation
+    (`createComputePipeline` → `VK_ERROR_UNKNOWN`) even with a minimal create-info, and the resulting
+    uncaught `vk::UnknownError` aborts the process. Vulkan therefore stays **compiled but
+    experimental**: it is kept out of the default session and never selected automatically.
+  - **OpenCL outcome.** Tier 1 was evaluated and dropped. `/vendor/lib64/libOpenCL.so` exists and is
+    listed in `/vendor/etc/public.libraries.txt`, yet the app's linker namespace neither searches
+    `/vendor/lib64` nor permits that path ("not accessible for the namespace"), so the driver is
+    unreachable from an unprivileged app. `hasOpenCL` was removed from the profile.
+  - **S-A3b** (Hexagon NPU) is deferred; `hexagonVersion` in the profile reports `null` for now.
+  - **Implemented:** `android_accel_backend.cpp` / `droidllm_load_acceleration_backends(bool
+    allow_experimental)` (dlopen + `ggml_backend_score`, mirroring the CPU loader) — the experimental
+    backends register on demand, when a non-zero `n_gpu_layers` asks for them; the `DeviceProfile`
+    capability ladder (`hasVulkan` / `hexagonVersion`); `n_gpu_layers` driven from the runtime setting
+    with a CPU drop-down and a CPU retry on a failed offload; the **experimental GPU (Vulkan) toggle**
+    in Runtime settings (default **off**, offered only on a device that reports a Vulkan driver, with
+    a warning that it can abort the app), which gates every offload, alongside the **Acceleration:
+    Auto / GPU / NPU / CPU** selector and layer knob; persisted via DB migrations `MIGRATION_4_5` /
+    `MIGRATION_5_6`.
+  - **Remaining:** the on-device A/B tok/s and `VmHWM` per tier (§ **Verify** above), on a device whose
+    driver tolerates the module — run the GPU leg of `AccelerationDeviceTest` explicitly with
+    `-e droidllm.gpu true`.
+
 ### A4. "Works on your device" discovery + fits badge
 
 - **Problem:** the app knows the device RAM and owns a memory estimator, but uses neither to *suggest*
@@ -185,14 +228,30 @@ Every native item assumes the pinned PrismML build
 | Sub-item | Change | Touches |
 |---|---|---|
 | Speed / ETA | compute bytes/sec from poll deltas; add to progress + notification | LibraryViewModel, DownloadService |
-| Wi-Fi-only | new `app_settings.wifiOnly` (+ ConnectivityManager gate before start) | AppSettings, DownloadService, SettingsScreen, **MIGRATION_4_5** |
+| Wi-Fi-only | new `app_settings.wifiOnly` (+ ConnectivityManager gate before start) | AppSettings, DownloadService, SettingsScreen, **MIGRATION_6_7** |
 | Disk pre-check | compare `expectedSizeBytes` to free space before start → friendly error | FileDownloader, LibraryViewModel |
 | Pause / Resume | treat PAUSED as resumable (not error); Resume re-issues the service (Range resume already works) | LibraryViewModel, FileDownloader |
 | Resume-on-launch / no stuck rows | rebuild the request from the job row + file and restart; demote orphaned `RUNNING` jobs to PAUSED | LibraryViewModel `reconcileActiveDownloads` |
 
 - **No schema change for resume:** `download_jobs.sourceUrl` + `files.localPath` / `sha256` / `sizeBytes`
   already carry everything to rebuild a request; the HF token is re-derived from the source.
-- **Verify:** extend the existing Robolectric downloader tests for resume + stale-job demotion.
+- **Implemented.** *Speed / ETA* is derived from job-row poll deltas and shown in both the library
+  (`DownloadProgress.bytesPerSecond` → `2.4 GiB of 4.0 GiB · 8.5 MiB/s · 3m 12s left`) and the
+  notification. *Wi-Fi-only* is the new `app_settings.wifiOnly` preference (`MIGRATION_6_7`, nullable
+  so an existing row reads back as *off*), exposed as a Settings switch and enforced by a
+  `ConnectivityManager` gate before a transfer starts. The *disk pre-check* lives twice — a
+  user-facing refusal (`LibraryViewModel.transferBlocked`) before the model row exists, and a
+  library-level safety net (`FileDownloader.requireFreeSpace` → `InsufficientStorageException`) before
+  any network work. *Pause / Resume* replaces the old *Cancel*: the notification action pauses
+  `modelId`'s transfer (a stale action intent is a no-op), `FileDownloader` leaves the job row
+  `PAUSED`, and the library offers **Resume**, which re-issues the service. `reconcileActiveDownloads`
+  runs once at startup, demotes an orphaned `RUNNING` row to `PAUSED` and restarts it from its partial
+  file; a restart that is refused leaves the row `PAUSED` with its Resume action rather than looking
+  stuck. `ACCESS_NETWORK_STATE` was added to the manifest for the transport check.
+- **Verify.** `FileDownloaderTest` adds the storage refusal (no request, no job row);
+  `DownloadServiceTest` drives the pause action to a `PAUSED` row and a "Download paused"
+  notification; `AppSettingsRepositoryTest` round-trips `wifiOnly` and checks a token save no longer
+  clobbers it.
 
 ---
 
