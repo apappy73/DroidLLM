@@ -17,12 +17,19 @@ Defines how the single native runtime is produced, pinned, and validated. The en
 |---|---|
 | Upstream repo | `PrismML-Eng/llama.cpp` |
 | Branch | `prism` |
-| Pinned commit | `d7b28968306207fd176e7ff10796ccb6be607865` (tag `prism-b12128-d7b2896`) |
+| Pinned commit | tag **`prism-b12220-41c86f7`** (commit `41c86f7…` — capture the full 40-char SHA with `git ls-remote --tags origin` at checkout) |
+| Prev. pin | `prism-b12128-d7b2896` (`d7b2896`) — superseded Nov 2026 |
 | Reference setup | `PrismML-Eng/Bonsai-demo` (tested configs, prebuilt binaries) |
 
-> The fork tracks mainline and adds low-bit formats (`PQ2_0`, `PTQ1_0`) on top; it also runs standard
-> GGUF and `Q2_0`. Because it is a superset, **one** build serves every model — there is no second
-> "upstream" library (two libs collide on `llama_*`/`ggml_*` symbols).
+> The fork tracks mainline and adds low-bit formats (`PQ2_0`, `PTQ1_0`, `pq1_0`) on top; it also runs
+> standard GGUF and `Q2_0`. Because it is a superset, **one** build serves every model — there is no
+> second "upstream" library (two libs collide on `llama_*`/`ggml_*` symbols).
+
+> **Pin bump (Nov 2026).** Advanced from `prism-b12128-d7b2896` → **`prism-b12220-41c86f7`** (Nov 24, 2026).
+> Android-relevant deltas: **`PQ2_0` weights repacked for NEON at load on Arm CPUs** (faster prompt
+> processing *and* generation); a faster exact sampling path for top-k + repetition/presence penalties; the
+> new `pq2_0m` 2-bit KV-cache type; the new `pq1_0` weight type. `prism-b12232-f702476` (Nov 26) is
+> **CUDA-defaults only** — no Android delta, so it is not the pin. Re-measure the §11.6 figures at the new pin.
 
 ## 2. Library set
 
@@ -150,7 +157,7 @@ RSS. (Measured from the debug build; the earlier "~29 MB" figure counted *unstri
 ## 9. Open items (verify against the pinned commit)
 
 - ~~Exact `mtmd` CMake option name and whether it builds as a shared lib by default.~~ **Resolved**
-  (pinned `d7b2896`): the option is **`LLAMA_BUILD_MTMD`**; it adds `tools/mtmd` and builds
+  (first resolved at `d7b2896`; re-confirm the option name at the new pin): the option is **`LLAMA_BUILD_MTMD`**; it adds `tools/mtmd` and builds
   `libmtmd.so` as a shared library (confirmed packaged in the `:engine:impl` AAR / debug APK, ~1.4 MB
   stripped). It is independent of `LLAMA_BUILD_TOOLS`/`LLAMA_BUILD_EXAMPLES`. See §2.
 - Whether the fork's low-bit kernels have CPU (NEON) support on arm64 (the model cards mention

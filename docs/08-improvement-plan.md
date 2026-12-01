@@ -1,0 +1,380 @@
+# 08 — Post-v1 Improvement Plan
+
+**Status:** draft for review · **Related:** [04-engine-api.md](./04-engine-api.md) (engine surface),
+[05-native-build.md](./05-native-build.md) (native flags), [06-ux-flows.md](./06-ux-flows.md) (flows),
+[07-phase0-spike.md](./07-phase0-spike.md) (the PrismML fork facts this plan builds on) ·
+**Part of:** [../PRJ-DEFINITION.md](../PRJ-DEFINITION.md)
+
+## 0. Why this doc exists
+
+The v1 app works end-to-end (engine → router → sources → store → chat/repository/storage/settings), but a
+walkthrough as an end user surfaces two moments where the product is weakest: **the first 10 minutes**
+(no guidance, no device-fit signal) and **the 30th turn** (re-prefill every turn, no live progress,
+CPU-only with the GPU/NPU idle). This plan sequences the fixes by impact, keeping mobile constraints
+(RAM, thermals, bandwidth, no server) front and center.
+
+Every native item assumes the pinned PrismML build
+(`prism-b12220-41c86f7`, NDK r28c, `GGML_CPU_ALL_VARIANTS`, GPU/NPU backends currently OFF) — see
+[05-native-build.md §5](./05-native-build.md) and [07-phase0-spike.md §11](./07-phase0-spike.md).
+
+---
+
+## 1. Sequencing
+
+| Phase | Item | Type | Device spike? |
+|---|---|---|---|
+| A | A1 KV-cache reuse / prefix caching | native | **yes** |
+| A | A2 Live progress (Reading → n tok/s) | Kotlin | no |
+| A | A3 Acceleration backend ladder (OpenCL → Vulkan → Hexagon NPU) | native + build | **yes** |
+| A | A4 "Works on your device" + fits badge | Kotlin | no |
+| B | B5 Multi-line composer | Compose | no |
+| B | B8 Remote projector auto-pairing | Kotlin | no |
+| B | B9 Download resilience (speed/ETA, Wi-Fi-only, disk check, pause/resume, resume-on-launch) | Kotlin + store | no |
+| C | C1 Voice input + read-aloud | Compose | no |
+| C | C2 Model move / export (unload if loaded) | Kotlin | no |
+| C | C3 Thermal / battery awareness | Kotlin | no |
+| D | D1 Memory-pressure handling (`ComponentCallbacks2`) | Kotlin + engine | no |
+| D | D2 Wire `enableThinking` | native | no |
+| D | D3 Emit `UnsupportedQuantization` | native | no |
+| D | D4 Calibrate memory estimate + "Try anyway" | Kotlin | partial |
+| D | D5 KV-cache quantization | native | no |
+| E | E1 User-message edit / copy (user feedback) | Compose | no |
+
+**Rules of engagement**
+
+- A1 and A3 each start with a **Phase-0 device spike**; A1 before D5 (shares the KV/context code),
+  A3 is the **acceleration-backend ladder** (§2 / A3) and is independent of D3. D2/D3/D5 share one native
+  rebuild with A1/A3.
+- A3 consumes the same GGUF on every tier — it must not touch the store, router, parser or projector
+  pairing (see the engine verdict in §10).
+- Pure-Kotlin items (A2, A4, B5, B8, E1) can proceed in parallel with the spikes.
+- **One schema change total:** `MIGRATION_4_5` (adds `app_settings.wifiOnly`) — bundle B9 with it,
+  nothing else. B9's resume-on-launch needs *no* schema change (see §3.3).
+
+---
+
+## 2. Phase A — Key changers
+
+### A1. KV-cache reuse / prefix caching  *(highest impact)*
+
+- **Problem:** the engine calls `llama_memory_clear(..., data=true)` at the start of every generate
+  (`droidllm_jni.cpp`) and re-sends the full transcript. Every reply **re-prefills the whole
+  conversation**, so time-to-first-token grows linearly with chat length on a CPU-only device.
+- **Goal:** keep the KV between turns; evaluate only the new suffix; shift the window when full.
+- **Approach:** hold a cached token buffer per session. On each `generate`, compute the longest common
+  token prefix vs. the previously evaluated sequence, trim the cache to it (seq-rm), eval only the
+  remainder. **Disable reuse when the turn carries images** (mtmd chunks break prefix alignment) and
+  fall back to a full clear. Add context-shift/rolling window when the window fills.
+- **Touches:** [../engine/impl/src/main/cpp/droidllm_jni.cpp](../engine/impl/src/main/cpp/droidllm_jni.cpp),
+  [TextEngine.kt](../engine/impl/src/main/kotlin/com/droidllm/engine/impl/TextEngine.kt),
+  [VisionEngine.kt](../engine/impl/src/main/kotlin/com/droidllm/engine/impl/VisionEngine.kt),
+  [04-engine-api.md §1.1](./04-engine-api.md).
+- **Spike:** prove prefix reuse on the REA-NX9; confirm the exact seq-rm API name at the pinned commit;
+  keep a stateless fallback path behind a flag.
+- **Verify:** TTFT on turns 1 / 5 / 15 shows a large, monotonic drop; correctness unchanged.
+- **Risk:** mtmd + prefix interaction; tokenizer drift between turns. Mitigate by comparing the
+  template-rendered token ids, not the raw text.
+
+### A2. Live progress — "Reading → Thinking → N tok/s"
+
+- **Problem:** `GenerateEvent.Stats` is emitted only at **finish** (`ChatViewModel.kt`). During prefill
+  (and A1 makes this shorter, but it is still seconds) the UI shows nothing until the first token → it
+  looks frozen.
+- **Goal:** always show that work is happening.
+- **Approach:** add `Started(promptTokens)` when prefill begins, and a throttled `Stats`/`Progress`
+  during decode (≈ every 250 ms or N tokens, computed on the decode thread). Add `phase`
+  (Idle/Reading/Generating) + `liveTokensPerSec` to UI state; render in the chat header.
+- **Touches:** [GenerateEvent.kt](../engine/api/src/main/kotlin/com/droidllm/engine/api/GenerateEvent.kt),
+  both engines, JNI token callback, [ChatUiState.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatUiState.kt),
+  [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt),
+  [ChatScreen.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatScreen.kt).
+- **Verify:** a `Started` event flips the header to "Reading…"; stats update mid-stream.
+
+### A3. Acceleration backend ladder (OpenCL → Vulkan → Hexagon NPU)
+
+- **Problem:** the engine builds CPU only; `nGpuLayers` is always 0 and `GGML_VULKAN=OFF`. The single
+  biggest raw speed lever — the GPU and NPU sitting idle next to the CPU — is unused. Critically, the
+  Prism fork **already contains the OpenCL, Vulkan and Hexagon backend source**
+  ([07 §11.4](./07-phase0-spike.md#L278-L282)); they are simply not compiled. This is a
+  **build + validate + runtime-select** exercise, **not** an engine swap (see the engine verdict in §10).
+- **Goal:** a **ladder of ggml acceleration backends**, selected at runtime exactly like the CPU variants
+  ([05-native-build.md §5](./05-native-build.md)), all consuming the same GGUF — so the store, router,
+  parser and projector pairing are untouched.
+- **Backends, in priority order:**
+
+| Tier | Backend | CMake flag | Targets | Notes |
+|---|---|---|---|---|
+| 1 | Adreno GPU (OpenCL) | `GGML_OPENCL=ON` | Snapdragon | usually beats Vulkan for ggml on Adreno — try this first |
+| 2 | Vulkan | `GGML_VULKAN=ON` | Mali / Xclipse / Adreno | the cross-vendor GPU path; needs shader blobs generated at build time |
+| 3 | Hexagon NPU | `GGML_HEXAGON=ON` | Snapdragon HTP (v68+) | experimental; runs GGUF directly on the NPU (no QAIRT context binaries) |
+
+- **Approach:**
+  - Add a `detect_acceleration_backends()` native helper (mirroring
+    `droidllm_load_android_cpu_backend` in `android_cpu_backend.cpp`): probe and score the available
+    backends, pick the best, and fall back cleanly.
+  - Extend the device profile with a **capability ladder** — `hasOpenCL`, `hasVulkan`, `hexagonVersion` —
+    so the router/UI can decide before load.
+  - `n_gpu_layers` is already plumbed in the JNI — drive it from the selected backend; auto-pick the layer
+    count from the free VRAM / NPU budget.
+  - Expose **"Acceleration: Auto / GPU / NPU / CPU"** + a layer knob in Runtime settings (default **Auto**).
+  - Per-backend graceful fallback: if a backend fails to init or produces incorrect output, drop to the
+    next tier — never crash the session.
+- **Touches:** [../engine/impl/src/main/cpp/CMakeLists.txt](../engine/impl/src/main/cpp/CMakeLists.txt),
+  a new `android_accel_backend.cpp` (beside
+  [android_cpu_backend.cpp](../engine/impl/src/main/cpp/android_cpu_backend.cpp)),
+  [../engine/impl/src/main/cpp/droidllm_jni.cpp](../engine/impl/src/main/cpp/droidllm_jni.cpp),
+  [EngineParams.kt](../engine/api/src/main/kotlin/com/droidllm/engine/api/EngineParams.kt),
+  [RuntimeScreens.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/RuntimeScreens.kt),
+  [AndroidDeviceProfile.kt](../app/src/main/kotlin/com/droidllm/app/AndroidDeviceProfile.kt),
+  [05-native-build.md](./05-native-build.md).
+- **Spikes (Phase 0):**
+  - **S-A3a** — Adreno **OpenCL** vs **Vulkan** on the same GGUF; establishes the priority order and the
+    shader-build path.
+  - **S-A3b** — `ggml-hexagon` experimental load + tok/s + thermal/power on a Snapdragon 8-class device.
+  - **S-A3c** — confirm whether the fork's backends support the Prism low-bit kernels (`PQ2_0`/`PTQ1_0`/`pq1_0`);
+    if not, GPU/NPU is limited to standard-quant models and the router must reflect that.
+- **Verify:** A/B tok/s and `VmHWM` per tier on a 3B standard-quant model; assert no crash and correct
+  output on **every** tier; assert a clean fallback when a backend is absent.
+- **Risk:** backend kernel coverage for exotic quants (→ S-A3c); Adreno/Mali driver bugs; Vulkan shader
+  build friction. Mitigate with tiered fallback and an **Auto** default that prefers the safe tier.
+- **Optional shortcut:** evaluate **GenieX** (Qualcomm, BSD-3, Android Maven package) as a
+  Snapdragon-only path to Hexagon NPU before hand-rolling `ggml-hexagon` glue — it internally dispatches
+  to llama.cpp (GGUF on CPU/GPU/NPU) and still consumes the same GGUF.
+
+### A4. "Works on your device" discovery + fits badge
+
+- **Problem:** the app knows the device RAM and owns a memory estimator, but uses neither to *suggest*
+  anything. A new user faces an empty chat and a bare "gguf" search.
+- **Approach:** new `ModelRecommender` in `:core:model`: given `DeviceProfile`, filter a curated starter
+  list (small text models + one small VLM) via `MemoryEstimator` and return "fits / needs ~X GB". Show a
+  **Recommended** section on the empty repository/library, a fits badge per remote row, and estimated RAM
+  in the file dialog before download. Add real sort (downloads/size) where the source supports it.
+- **Touches:** new `core/model/ModelRecommender.kt`,
+  [ModelRepositoryScreen.kt](../feature/library/src/main/kotlin/com/droidllm/feature/library/ModelRepositoryScreen.kt),
+  [LibraryViewModel.kt](../feature/library/src/main/kotlin/com/droidllm/feature/library/LibraryViewModel.kt),
+  [MemoryEstimator.kt](../core/model/src/main/kotlin/com/droidllm/core/model/MemoryEstimator.kt).
+- **Verify:** unit-test the recommender against 4 / 8 / 12 GB profiles.
+
+---
+
+## 3. Phase B — selected UX essentials
+
+### 3.1 B5. Multi-line composer
+
+- **Problem:** the input is `singleLine = true` — writing a real prompt on a phone is painful.
+- **Approach:** `singleLine = false`, `maxLines ≈ 5`, auto-grow; keep `adjustResize` so it stays docked;
+  Send remains the button.
+- **Touches:** Composer in [ChatScreen.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatScreen.kt).
+- **Verify:** 5-line prompt with keyboard open — composer grows, transcript stays visible.
+
+### 3.2 B8. Remote projector auto-pairing
+
+- **Problem:** the remote file dialog lists `mmproj` files but the user must find and fetch the matching
+  one by hand; docs promised the sibling would be preselected.
+- **Approach:** detect a vision repo, resolve the matching `mmproj` via `RemoteProjectorPairing`, download
+  it alongside the LM, then link with the existing `attachUnpairedProjectors`. Offer a combined
+  "Download model + projector" row in the dialog.
+- **Touches:** [LibraryViewModel.kt](../feature/library/src/main/kotlin/com/droidllm/feature/library/LibraryViewModel.kt),
+  [RemoteProjectorPairing.kt](../data/sources/src/main/kotlin/com/droidllm/data/sources/RemoteProjectorPairing.kt),
+  [ModelRepositoryScreen.kt](../feature/library/src/main/kotlin/com/droidllm/feature/library/ModelRepositoryScreen.kt),
+  store attach/`markReadyIfComplete`.
+- **Verify:** pick a vision LM → both files download, model loads with vision enabled.
+
+### 3.3 B9. Download resilience UX
+
+| Sub-item | Change | Touches |
+|---|---|---|
+| Speed / ETA | compute bytes/sec from poll deltas; add to progress + notification | LibraryViewModel, DownloadService |
+| Wi-Fi-only | new `app_settings.wifiOnly` (+ ConnectivityManager gate before start) | AppSettings, DownloadService, SettingsScreen, **MIGRATION_4_5** |
+| Disk pre-check | compare `expectedSizeBytes` to free space before start → friendly error | FileDownloader, LibraryViewModel |
+| Pause / Resume | treat PAUSED as resumable (not error); Resume re-issues the service (Range resume already works) | LibraryViewModel, FileDownloader |
+| Resume-on-launch / no stuck rows | rebuild the request from the job row + file and restart; demote orphaned `RUNNING` jobs to PAUSED | LibraryViewModel `reconcileActiveDownloads` |
+
+- **No schema change for resume:** `download_jobs.sourceUrl` + `files.localPath` / `sha256` / `sizeBytes`
+  already carry everything to rebuild a request; the HF token is re-derived from the source.
+- **Verify:** extend the existing Robolectric downloader tests for resume + stale-job demotion.
+
+---
+
+## 4. Phase C — mobile-native wins
+
+### 4.1 C1. Voice input + read-aloud
+
+- **Approach:** mic button in the composer launching `RecognizerIntent.ACTION_RECOGNIZE_SPEECH` (system
+  activity → **no RECORD_AUDIO permission needed**); result appends to the input. Add "Read aloud" on
+  assistant messages via `TextToSpeech`.
+- **Touches:** [ChatScreen.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatScreen.kt),
+  [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt), small helper.
+- **Verify:** dictation inserts text; TTS speaks a reply; clean no-op where unsupported.
+
+### 4.2 C2. Model move / export (unload when needed)
+
+- **Problem:** a multi-GB download cannot be backed up or moved off-device.
+- **Approach:** `ACTION_CREATE_DOCUMENT` + `ContentResolver.openOutputStream` to copy; **unload first if
+  the model is loaded** (mmap holds the file) by reusing the existing `beforeRemovingModel` release path.
+  Export all parts for split models. Offer **Export** (copy) and **Move** (copy → verify → remove).
+- **Touches:** [LibraryViewModel.kt](../feature/library/src/main/kotlin/com/droidllm/feature/library/LibraryViewModel.kt),
+  [StorageManagerScreen.kt](../feature/library/src/main/kotlin/com/droidllm/feature/library/StorageManagerScreen.kt),
+  repository row, [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt).
+- **Verify:** export a loaded model → assert unload happened, file copied, model still loadable.
+
+### 4.3 C3. Thermal / battery awareness
+
+- **Approach:** a `ThermalMonitor` (PowerManager thermal-status listener + BatteryManager). On severe
+  throttling or low-battery-unplugged: reduce decode threads for subsequent loads and surface a plain
+  notice; optionally pause long generations.
+- **Touches:** app-level monitor, [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt),
+  [RuntimeScreens.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/RuntimeScreens.kt).
+- **Verify:** simulate a thermal callback → notice shown + threads reduced.
+
+---
+
+## 5. Phase D — risks / robustness
+
+### D1. Memory-pressure handling (`ComponentCallbacks2`)
+
+- **Problem:** the projector-unload-on-pressure design ([00-architecture.md §4](./00-architecture.md)) is
+  documented but **unwired**; a loaded model competes with the OS and risks a kill.
+- **Approach:** register `ComponentCallbacks2` in the Application; on `onTrimMemory(TRIM_MEMORY_RUNNING_*)`
+  unload the projector first (already supported), then trim KV / unload the LM as a last resort. Route the
+  callback to the engine holder (shared VM / container).
+- **Verify:** trigger a trim in a test → projector unloaded, LM retained.
+
+### D2. Wire `enableThinking`
+
+- **Problem:** declared in `SamplingParams` but never reaches native — reasoning models can't be toggled
+  even though `<think>` rendering exists.
+- **Approach:** pass through `NativeBridge` → JNI → `chat_template_kwargs`; add a **Thinking** toggle for
+  supporting models.
+- **Touches:** [EngineParams.kt](../engine/api/src/main/kotlin/com/droidllm/engine/api/EngineParams.kt),
+  [NativeBridge.kt](../engine/impl/src/main/kotlin/com/droidllm/engine/impl/NativeBridge.kt), JNI, chat UI.
+
+### D3. Emit `UnsupportedQuantization`
+
+- **Problem:** `UnsupportedQuantization` is declared but never produced; a truly unsupported model fails
+  as a generic `LoadFailedModel`.
+- **Approach:** at load, if tensor types are unrecognized by the build, return a dedicated native code
+  mapped to `UnsupportedQuantization` (tensor-type-id based, per
+  [01-gguf-parser.md](./01-gguf-parser.md) findings).
+- **Touches:** [EngineError.kt](../engine/api/src/main/kotlin/com/droidllm/engine/api/EngineError.kt),
+  JNI status codes, [NativeBridge.kt](../engine/impl/src/main/kotlin/com/droidllm/engine/impl/NativeBridge.kt).
+
+### D4. Calibrate the memory estimate + "Try anyway"
+
+- **Problem:** the flat per-token KV constant is uncalibrated; the router hard-refuses models that might
+  fit.
+- **Approach:** calibrate constants on real devices; when the router returns `InsufficientMemory`, offer a
+  **Try anyway** path that bypasses the gate with a warning.
+- **Touches:** [MemoryEstimator.kt](../core/model/src/main/kotlin/com/droidllm/core/model/MemoryEstimator.kt),
+  [ModelRouter.kt](../core/model/src/main/kotlin/com/droidllm/core/model/ModelRouter.kt),
+  [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt), error banner.
+
+### D5. KV-cache quantization (`pq2_0m`)
+
+- **Approach:** add `kvTypeK` / `kvTypeV` to `LoadParams` → context `type_k` / `type_v`. Default the
+  "Save memory" preset to the fork's **`pq2_0m`** 2-bit KV type (new at `prism-b12220-41c86f7`;
+  `-ctk pq2_0m -ctv pq2_0m`, 22–44% smaller than `q4_0`), with `Q8_0` as a conservative fallback.
+  Roughly doubles usable context on 8 GB devices.
+- **Touches:** [EngineParams.kt](../engine/api/src/main/kotlin/com/droidllm/engine/api/EngineParams.kt),
+  JNI context params, Runtime settings.
+- **Caveats:** `pq2_0m` is Prism-only and its **CPU** support must be confirmed (release notes state only
+  that Metal reports it unsupported); if the CPU path is absent, fall back to `Q8_0`. Land after A1 so
+  prefix-reuse and KV-quant are tuned together.
+
+---
+
+## 6. Phase E — user feedback
+
+### E1. User messages can't be edited / copied
+
+- **Confirmed:** the Copy/Retry action row renders only for assistant turns; user bubbles have no actions
+  and the custom markdown text is not freely selectable.
+- **Approach:**
+  1. **Copy** on user messages (same button pattern).
+  2. **Edit & resend**: seed the composer, and on send trim from that turn forward — reuse the existing
+     `deleteMessagesFrom` (retry) logic.
+  3. Make bubble text selectable (`SelectionContainer`) so substrings can be copied.
+- **Touches:** [ChatScreen.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatScreen.kt),
+  [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt),
+  [ChatUiState.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatUiState.kt).
+- **Note:** small; bundle with B5 (same composer/bubble area).
+
+---
+
+## 7. Verification strategy
+
+| Layer | Method |
+|---|---|
+| Engine (native) | on-device spike + A/B meminfo (`VmHWM`), TTFT, decode tok/s — same instrumentation as [07 §6](./07-phase0-spike.md) |
+| Router / estimator / recommender | pure JVM unit tests against 4/8/12 GB profiles |
+| Sources / store | Robolectric with a real in-memory Room DB (migrations, pause/resume, stale-job demotion) |
+| UI | Compose UI tests for composer, progress phases, message actions |
+
+Device matrix: reuse [07 §5](./07-phase0-spike.md) (midrange 8 GB primary; a 16 KB-page device still owed).
+
+---
+
+## 8. Open questions (resolve in the A1/A3 spikes)
+
+1. Exact seq-rm API name / signature at `prism-b12220-41c86f7`.
+2. Whether prefix reuse and mtmd image chunks can coexist (plan assumes: no → disable during vision).
+3. **A3 ladder:** OpenCL vs Vulkan priority on Adreno (S-A3a) and the Vulkan shader-generation path for
+   this fork.
+4. **A3 ladder:** whether the fork's GPU/NPU backends support the Prism low-bit type kernels
+   (`PQ2_0`/`PTQ1_0`) or only standard types (S-A3c) — if not, offload is limited to standard-quant models.
+5. **A3 ladder:** `ggml-hexagon` viability + `GGML_HEXAGON_*` env knobs / HTP arch versions (S-A3b), and
+   whether GenieX is a cheaper integration path than hand-rolled Hexagon glue.
+6. Calibrated KV bytes/token per quant type (feeds D4 and D5).
+
+---
+
+## 9. Definition of done (per item)
+
+- Behaviour implemented on a real device (or covered by a test where device-free).
+- User-facing strings are plain language (no raw exceptions).
+- New/changed behaviour documented in the relevant `docs/` file.
+- No regressions in the existing Robolectric/Compose test suites.
+
+---
+
+## 10. Appendix — engine alternatives considered
+
+The question "could we run a better engine than the Prism fork?" was evaluated. **Verdict: keep the
+llama.cpp/ggml family and add acceleration backends (A3), rather than swap engines.** The reason is that
+GGUF is the product's contract — the [parser](./01-gguf-parser.md), router, projector pairing,
+chat-template-from-metadata and the whole "search HF/ModelScope, download any GGUF" flow all rest on it.
+Every non-llama.cpp engine replaces GGUF with its own format and would gut that moat for speed we can
+largely obtain from *inside* the same runtime (the fork already ships the backend source).
+
+| Engine | Format | Android acceleration | Why not as the core |
+|---|---|---|---|
+| **llama.cpp / ggml** (Prism sits here) | GGUF | CPU, Vulkan, Adreno OpenCL, Hexagon NPU (exp.) | — the backbone |
+| **GenieX** (Qualcomm, BSD-3) | GGUF + QAIRT bundles | Hexagon NPU / Adreno GPU / CPU | Snapdragon-only; useful as A3's optional NPU shortcut |
+| **ExecuTorch** (Meta) | `.pte` | QNN (Snapdragon), XNNPACK CPU, MediaTek | second format + export pipeline |
+| **MLC-LLM** | `.mlc` (compiled) | OpenCL/Vulkan/Adreno, per-device compile | second format; curated catalog |
+| **LiteRT-LM** (Google; MediaPipe LLM successor) | `.task` / LiteRT | NPU + GPU, speculative decode | Gemma-centric catalog |
+| **MNN** (Alibaba) | MNN quant | NNAPI / OpenCL / Vulkan | second format; curated catalog |
+| **ONNX Runtime GenAI** | ONNX | QNN / XNNPACK EP | second format |
+| ~~MediaPipe LLM Inference~~ | — | — | deprecated on Android → LiteRT-LM |
+
+**Two structural facts:**
+
+1. **The fork already contains the backends** (Vulkan, OpenCL, Hexagon — [07 §11.4](./07-phase0-spike.md#L278-L282));
+   A3 is therefore build + validate + runtime-select, not a port.
+2. **NPU is vendor-locked** — Snapdragon → Hexagon/QNN, MediaTek → NeuroPilot/ExecuTorch. There is no
+   single cross-vendor NPU path, so a llama.cpp core + per-vendor backend ladder is the correct mobile
+   architecture, not a compromise.
+
+**Fork-vs-upstream tension (track it).** The gap narrowed sharply in late 2026: **Bonsai 2 model support
+is merged upstream** (ggml-org #29600, Oct 2026) and the blockwise Hadamard (FWHT) kernels are upstream
+for CPU, CUDA, Metal, Vulkan and SYCL. **`Q2_0` files already run on stock llama.cpp from `b11556`**
+(upstream ≈ Prism on `Q2_0` — mean KL 3.6e-4, 109 vs 150 tok/s on H200). **`PTQ1_0` upstream support is
+under review (#29672); `PQ2_0` remains Prism-only.** So the fork's remaining differentiators are the
+ternary/2-bit weight types (`PTQ1_0`/`PQ2_0`) plus the newer `pq1_0`/`pq2_0m`. Options, in order of
+preference: (a) keep Prism and add the backends it already ships (A3) — lowest effort; (b) track a newer
+upstream base and carry only the ternary types as a patch set — now more viable given upstream `Q2_0` +
+FWHT; (c) dual-load (Prism for ternary, upstream for standard quants). Decide after S-A3a/S-A3c.
+
+**Secondary engines (ExecuTorch / LiteRT-LM / MLC) are a future *optional, curated* NPU path** for a
+handful of hero models — a deliberate second pipeline, never the core — and only if benchmarks justify
+maintaining a second model format.

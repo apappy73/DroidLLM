@@ -9,6 +9,7 @@ import com.droidllm.core.model.ModelState
 import com.droidllm.core.model.ProjectorCandidate
 import com.droidllm.core.model.ProjectorPairing
 import com.droidllm.core.model.ProjectorSupport
+import com.droidllm.core.model.meaningfulModelName
 import java.time.Instant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -132,6 +133,24 @@ class LocalModelRepository(
             attached += match.id
         }
         return attached
+    }
+
+    /**
+     * Repairs display names that do not identify the model. Some exports write a placeholder
+     * (`"model"`, `"export"`) or a bare build hash into `general.name`, which older builds copied
+     * straight into [LocalModel.displayName] (`docs/06-ux-flows.md` §4); such rows fall back to their
+     * repository name, or to their main file's name for a local import. Idempotent, so it runs once
+     * at startup and does nothing when every name already reads.
+     */
+    suspend fun repairDisplayNames() {
+        modelDao.findAll().map { it.toDomain() }.forEach { model ->
+            if (meaningfulModelName(model.displayName) != null) return@forEach
+            val fallback = model.repoId?.name
+                ?: model.files.firstOrNull { it.role != FileRole.PROJECTOR }?.fileName?.substringAfterLast('/')
+                ?: return@forEach
+            val repaired = meaningfulModelName(fallback) ?: return@forEach
+            modelDao.update(model.copy(displayName = repaired).normalized(clock()).toEntity())
+        }
     }
 
     /**

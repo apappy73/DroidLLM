@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -146,6 +147,8 @@ fun ChatRoute(
         onSend = viewModel::send,
         onStop = viewModel::stop,
         onRetry = viewModel::retry,
+        onEditMessage = viewModel::editMessage,
+        onCancelEdit = viewModel::cancelEdit,
         onHistoryOpenChange = viewModel::onHistoryOpenChange,
         onNewConversation = viewModel::newConversation,
         onSelectConversation = viewModel::selectConversation,
@@ -175,6 +178,8 @@ fun ChatScreen(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onRetry: (Int) -> Unit,
+    onEditMessage: (Int) -> Unit,
+    onCancelEdit: () -> Unit,
     onHistoryOpenChange: (Boolean) -> Unit,
     onNewConversation: () -> Unit,
     onSelectConversation: (Long) -> Unit,
@@ -288,13 +293,19 @@ fun ChatScreen(
                 MessageList(
                     messages = state.messages,
                     canRetry = state.loaded && !state.generating,
+                    canEdit = state.loaded && !state.generating,
                     onRetry = onRetry,
+                    onEdit = onEditMessage,
                     onCopy = { clipboard.setText(AnnotatedString(it)) },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(top = 4.dp, bottom = 4.dp),
                 )
+
+                if (state.editingMessageId != null) {
+                    EditingBanner(onCancel = onCancelEdit)
+                }
 
                 AttachmentRow(attachments = state.attachments, onRemove = onRemoveAttachment)
 
@@ -755,7 +766,9 @@ private fun Banner(text: String, isError: Boolean, action: String?, onAction: ()
 private fun MessageList(
     messages: List<ChatMessage>,
     canRetry: Boolean,
+    canEdit: Boolean,
     onRetry: (Int) -> Unit,
+    onEdit: (Int) -> Unit,
     onCopy: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -774,7 +787,9 @@ private fun MessageList(
             MessageBubble(
                 message = message,
                 canRetry = canRetry && message.role == MessageRole.ASSISTANT,
+                canEdit = canEdit && message.role == MessageRole.USER,
                 onRetry = { onRetry(index) },
+                onEdit = { onEdit(index) },
                 onCopy = onCopy,
             )
         }
@@ -788,7 +803,9 @@ private fun MessageList(
 private fun MessageBubble(
     message: ChatMessage,
     canRetry: Boolean,
+    canEdit: Boolean,
     onRetry: () -> Unit,
+    onEdit: () -> Unit,
     onCopy: (String) -> Unit,
 ) {
     val isUser = message.role == MessageRole.USER
@@ -872,14 +889,18 @@ private fun MessageBubble(
                             }
                         }
                         if (visibleText.answer.isNotBlank()) {
-                            MarkdownMessageText(
-                                text = visibleText.answer,
-                                onCopy = onCopy,
-                            )
+                            // Selectable so a substring can be copied; the Copy action takes the
+                            // whole turn (`docs/08-improvement-plan.md` §6 E1).
+                            SelectionContainer {
+                                MarkdownMessageText(
+                                    text = visibleText.answer,
+                                    onCopy = onCopy,
+                                )
+                            }
                         } else if (!isUser) {
                             Text("…", style = MaterialTheme.typography.bodyLarge)
                         }
-                        if (!isUser && (visibleText.answer.isNotBlank() || canRetry)) {
+                        if (visibleText.answer.isNotBlank() || (!isUser && canRetry) || (isUser && canEdit)) {
                             HorizontalDivider(
                                 modifier = Modifier.padding(top = 8.dp),
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
@@ -892,7 +913,11 @@ private fun MessageBubble(
                                     onClick = { onCopy(visibleText.answer) },
                                     enabled = visibleText.answer.isNotBlank(),
                                 ) { Text("Copy") }
-                                if (canRetry) TextButton(onClick = onRetry) { Text("Retry") }
+                                if (isUser) {
+                                    if (canEdit) TextButton(onClick = onEdit) { Text("Edit") }
+                                } else if (canRetry) {
+                                    TextButton(onClick = onRetry) { Text("Retry") }
+                                }
                             }
                         }
                     }
@@ -1047,6 +1072,25 @@ private fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPoin
     }
 }
 
+/** Shown while a user turn is being edited: the next send replaces it and everything after it. */
+@Composable
+private fun EditingBanner(onCancel: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Editing message",
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = onCancel) { Text("Cancel") }
+    }
+}
+
 @Composable
 private fun AttachmentRow(attachments: List<ChatAttachment>, onRemove: (Int) -> Unit) {
     if (attachments.isEmpty()) return
@@ -1105,7 +1149,7 @@ private fun Composer(
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Box {
@@ -1147,7 +1191,9 @@ private fun Composer(
                     onValueChange = onInputChange,
                     modifier = Modifier.weight(1f),
                     placeholder = { Text("Ask anything…") },
-                    singleLine = true,
+                    // Multi-line so a real prompt can be written on a phone; the field grows to five
+                    // lines then scrolls, and Send stays the button (`docs/08-improvement-plan.md` §3.1).
+                    maxLines = 5,
                     textStyle = MaterialTheme.typography.bodyLarge,
                     shape = RoundedCornerShape(16.dp),
                 )

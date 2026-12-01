@@ -10,10 +10,12 @@ import androidx.lifecycle.viewModelScope
 import com.droidllm.core.model.AppSettings
 import com.droidllm.core.model.DownloadStatus
 import com.droidllm.core.model.FileRole
+import com.droidllm.core.model.License
 import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.ModelFile
 import com.droidllm.core.model.ModelState
 import com.droidllm.core.model.SourceType
+import com.droidllm.core.model.meaningfulModelName
 import com.droidllm.data.sources.DownloadRequest
 import com.droidllm.data.sources.DownloadService
 import com.droidllm.data.sources.FileDownloader
@@ -128,6 +130,8 @@ class LibraryViewModel(
         }
         searchJob = viewModelScope.launch { searchPage(query = _state.value.query) }
         reconcileActiveDownloads()
+        // Heal names written by earlier builds that copied a placeholder `general.name` verbatim.
+        viewModelScope.launch { repository.repairDisplayNames() }
     }
 
     /**
@@ -283,12 +287,23 @@ class LibraryViewModel(
         it.copy(selectedRemoteModel = null, remoteFiles = emptyList(), error = null)
     }
 
-    fun download(file: RemoteFile) {
+    /** Downloads one file. [downloadWithProjector] fetches its matching `mmproj` in the same action. */
+    fun download(file: RemoteFile) = startDownloads(file, projector = null)
+
+    /**
+     * Downloads a vision language model together with the projector it pairs with
+     * (`docs/08-improvement-plan.md` §3.2). Both files are fetched as one action; the existing
+     * [LocalModelRepository.attachUnpairedProjectors] links them once both have finished, whichever
+     * order they complete in.
+     */
+    fun downloadWithProjector(model: RemoteFile, projector: RemoteFile) =
+        startDownloads(model, projector)
+
+    private fun startDownloads(file: RemoteFile, projector: RemoteFile?) {
         val remote = _state.value.selectedRemoteModel ?: return
         val sourceType = _state.value.sourceType
         viewModelScope.launch {
             val source = sources[sourceType] ?: return@launch
-            var createdModelId: Long? = null
             try {
                 // A gated repo can only be fetched with a token; without one the Hub answers 401/403,
                 // so the start is refused up front with the fix rather than a raw status code
@@ -302,67 +317,108 @@ class LibraryViewModel(
                     error("This model needs an accepted licence and a Hugging Face token. Add your token in Settings.")
                 }
 
-                val target = targetFile(remote, file)
-                target.parentFile?.mkdirs()
-                val initialFile = ModelFile(
-                    role = FileRole.MAIN,
-                    fileName = file.path,
-                    localPath = target.absolutePath,
-                    sizeBytes = file.sizeBytes,
-                    sha256 = file.sha256,
-                )
-                val modelId = repository.add(
-                    LocalModel(
-                        displayName = remote.repoId.name,
-                        sourceType = sourceType,
-                        repoId = remote.repoId,
-                        revision = "main",
-                        sizeBytes = file.sizeBytes,
-                        license = license,
-                        state = ModelState.DOWNLOADING,
-                        files = listOf(initialFile),
-                    ),
-                )
-                createdModelId = modelId
-                val storedFile = repository.findById(modelId)?.files?.singleOrNull()
-                    ?: error("The model record could not be created.")
-                val expectedHash = source.resolveSha256(remote.repoId, file)
-                DownloadService.downloader = downloader
-                DownloadService.start(
-                    appContext,
-                    DownloadRequest(
-                        modelId = modelId,
-                        fileId = storedFile.id,
-                        url = source.downloadUrl(remote.repoId, file),
-                        target = target,
-                        expectedSha256 = expectedHash,
-                        expectedSizeBytes = file.sizeBytes.takeIf { it > 0L },
-                        headers = source.downloadHeaders(),
-                    ),
-                )
+                watchDownload(startDownload(source, remote, file, license))
+
+                var projectorStarted = false
+                if (projector != null) {
+                    try {
+                        watchDownload(
+                            startDownload(source, remote, projector, license, FileRole.PROJECTOR),
+                        )
+                        projectorStarted = true
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        // The model is already on its way, so report the projector's failure rather
+                        // than discarding the download that did start.
+                        _state.update {
+                            it.copy(
+                                error = "The model is downloading, but its projector couldn't " +
+                                    "start: ${failure.message ?: "unknown error"}.",
+                            )
+                        }
+                    }
+                }
+
                 _state.update {
                     it.copy(
                         selectedRemoteModel = null,
                         remoteFiles = emptyList(),
-                        notice = "Download started for ${remote.repoId.name}.",
+                        notice = if (projectorStarted) {
+                            "Download started for ${remote.repoId.name} and its projector."
+                        } else {
+                            "Download started for ${remote.repoId.name}."
+                        },
                     )
                 }
-                watchDownload(modelId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                createdModelId?.let { id ->
-                    runCatching {
-                        repository.updateState(
-                            id,
-                            ModelState.ERROR,
-                            failure.message ?: "Download could not be started.",
-                        )
-                    }
-                }
                 _state.update { it.copy(error = failure.message ?: "Couldn't start this download.") }
             }
         }
+    }
+
+    /**
+     * Creates [file]'s model row and asks the download service to fetch it, returning the new model
+     * id. A failure after the row is written is recorded on it, so no row is left stuck downloading.
+     */
+    private suspend fun startDownload(
+        source: ModelSource,
+        remote: RemoteModel,
+        file: RemoteFile,
+        license: License?,
+        role: FileRole = FileRole.MAIN,
+    ): Long {
+        val target = targetFile(remote, file)
+        target.parentFile?.mkdirs()
+        val initialFile = ModelFile(
+            role = role,
+            fileName = file.path,
+            localPath = target.absolutePath,
+            sizeBytes = file.sizeBytes,
+            sha256 = file.sha256,
+        )
+        val modelId = repository.add(
+            LocalModel(
+                displayName = remote.repoId.name,
+                sourceType = _state.value.sourceType,
+                repoId = remote.repoId,
+                revision = "main",
+                sizeBytes = file.sizeBytes,
+                license = license,
+                state = ModelState.DOWNLOADING,
+                files = listOf(initialFile),
+            ),
+        )
+        try {
+            val storedFile = repository.findById(modelId)?.files?.singleOrNull()
+                ?: error("The model record could not be created.")
+            val expectedHash = source.resolveSha256(remote.repoId, file)
+            DownloadService.downloader = downloader
+            DownloadService.start(
+                appContext,
+                DownloadRequest(
+                    modelId = modelId,
+                    fileId = storedFile.id,
+                    url = source.downloadUrl(remote.repoId, file),
+                    target = target,
+                    expectedSha256 = expectedHash,
+                    expectedSizeBytes = file.sizeBytes.takeIf { it > 0L },
+                    headers = source.downloadHeaders(),
+                ),
+            )
+        } catch (failure: Exception) {
+            runCatching {
+                repository.updateState(
+                    modelId,
+                    ModelState.ERROR,
+                    failure.message ?: "Download could not be started.",
+                )
+            }
+            throw failure
+        }
+        return modelId
     }
 
     private fun watchDownload(modelId: Long) {
@@ -431,7 +487,7 @@ class LibraryViewModel(
             repository.updateFile(file)
             repository.update(
                 model.copy(
-                    displayName = inspection.info.name?.takeIf(String::isNotBlank) ?: model.displayName,
+                    displayName = meaningfulModelName(inspection.info.name) ?: model.displayName,
                     architecture = inspection.info.architecture,
                     contextLength = inspection.info.contextLength,
                     chatTemplate = inspection.info.chatTemplate,
@@ -445,8 +501,10 @@ class LibraryViewModel(
             if (role == FileRole.PROJECTOR) {
                 repository.updateState(modelId, ModelState.READY)
                 repository.attachUnpairedProjectors()
-            } else {
-                repository.markReadyIfComplete(modelId, inspection.partCount)
+            } else if (repository.markReadyIfComplete(modelId, inspection.partCount)) {
+                // The LM just became READY; if its projector download landed first, pairing can now
+                // complete (`docs/03-sources-and-store.md` §6 step 3).
+                repository.attachUnpairedProjectors()
             }
             _state.update {
                 it.copy(

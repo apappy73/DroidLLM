@@ -57,10 +57,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.droidllm.core.model.FileRole
 import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.ModelState
+import com.droidllm.core.model.ProjectorPairing
 import com.droidllm.core.model.SourceType
 import com.droidllm.data.sources.RemoteFile
 import com.droidllm.data.sources.RemoteModel
 import com.droidllm.data.sources.ModelSource
+import com.droidllm.data.sources.selectRemoteProjector
 import com.droidllm.data.store.AppSettingsRepository
 import com.droidllm.data.store.LocalModelRepository
 import com.droidllm.data.store.StorageMaintenance
@@ -137,6 +139,7 @@ fun ModelRepositoryRoute(
         onOpenModel = viewModel::openRemoteModel,
         onCloseModel = viewModel::closeRemoteModel,
         onDownload = viewModel::download,
+        onDownloadWithProjector = viewModel::downloadWithProjector,
         onLoadModel = onLoadModel,
         onRemoveModel = { id -> onBeforeRemove(id) { viewModel.removeModel(id) } },
         onDismissMessage = viewModel::dismissMessage,
@@ -158,6 +161,7 @@ fun ModelRepositoryScreen(
     onOpenModel: (RemoteModel) -> Unit,
     onCloseModel: () -> Unit,
     onDownload: (RemoteFile) -> Unit,
+    onDownloadWithProjector: (RemoteFile, RemoteFile) -> Unit,
     onLoadModel: (Long) -> Unit,
     onRemoveModel: (Long) -> Unit,
     onDismissMessage: () -> Unit,
@@ -166,15 +170,23 @@ fun ModelRepositoryScreen(
     var modelToRemove by remember { mutableStateOf<LocalModel?>(null) }
     val installed = state.models
         .filter { matchesLocalModel(it, state.query, state.filter) }
+    // A repo that already has an installed model stays listed: it usually holds more quantisations,
+    // or the projector for an LM already downloaded (`docs/06-ux-flows.md` §4). The row is tagged
+    // INSTALLED so it still reads as "yours".
     val installedRepoIds = state.models.mapNotNullTo(mutableSetOf()) { it.repoId?.toString() }
     val available = if (state.filter == RepositoryFilter.INSTALLED) {
         emptyList()
     } else {
-        state.remoteModels.filter { remote ->
-            remote.repoId.toString() !in installedRepoIds && matchesRemoteModel(remote, state.filter)
-        }
+        state.remoteModels.filter { matchesRemoteModel(it, state.filter) }
     }
     val selectedRemote = state.selectedRemoteModel
+    // Files already fetched from this repo, by base name. The dialog marks them so reopening an
+    // installed repo to grab a projector can't quietly re-pull a multi-GB quant; a failed download
+    // is left out so its retry still works.
+    val installedFileNames = state.models
+        .filter { it.repoId == selectedRemote?.repoId && it.state != ModelState.ERROR }
+        .flatMap { it.files }
+        .mapTo(mutableSetOf()) { it.fileName.substringAfterLast('/') }
 
     Column(
         modifier = Modifier
@@ -270,7 +282,11 @@ fun ModelRepositoryScreen(
                             "Try a shorter name, or switch sources."
                         },
                     )
-                    else -> RemoteModelCard(models = available, onOpen = onOpenModel)
+                    else -> RemoteModelCard(
+                        models = available,
+                        installedRepoIds = installedRepoIds,
+                        onOpen = onOpenModel,
+                    )
                 }
                 if (state.nextPage != null) {
                     TextButton(
@@ -301,6 +317,8 @@ fun ModelRepositoryScreen(
             error = state.error,
             hasToken = !state.hfToken.isNullOrBlank(),
             onDownload = onDownload,
+            onDownloadWithProjector = onDownloadWithProjector,
+            installedFileNames = installedFileNames,
             onOpenSettings = onOpenSettings,
             onDismiss = onCloseModel,
         )
@@ -575,7 +593,11 @@ private fun ModelRow(
 }
 
 @Composable
-private fun RemoteModelCard(models: List<RemoteModel>, onOpen: (RemoteModel) -> Unit) {
+private fun RemoteModelCard(
+    models: List<RemoteModel>,
+    installedRepoIds: Set<String>,
+    onOpen: (RemoteModel) -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -613,6 +635,7 @@ private fun RemoteModelCard(models: List<RemoteModel>, onOpen: (RemoteModel) -> 
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (model.repoId.toString() in installedRepoIds) TagBadge("INSTALLED", AccentMint)
                         if (remoteIsVision(model)) TagBadge("VISION", AccentBlue)
                         if (remoteIsCoder(model)) TagBadge("CODER", Color(0xFF92B5CE))
                         model.license?.name?.takeIf(String::isNotBlank)?.let { TagBadge(it.uppercase(), MutedText) }
@@ -637,12 +660,17 @@ private fun RemoteFilesDialog(
     error: String?,
     hasToken: Boolean,
     onDownload: (RemoteFile) -> Unit,
+    onDownloadWithProjector: (RemoteFile, RemoteFile) -> Unit,
+    installedFileNames: Set<String>,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     // A gated repo hides its file list from an unauthenticated caller, so asking for a token is the
     // only useful next step (`docs/06-ux-flows.md` §2).
     val needsToken = model.gated && !hasToken
+    // Set when an LM is tapped whose repo offers more than one mmproj: the nested picker asks which
+    // one to download beside it (`docs/08-improvement-plan.md` §3.2).
+    var projectorChoice by remember { mutableStateOf<ProjectorChoice?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = PanelBackground,
@@ -682,6 +710,10 @@ private fun RemoteFilesDialog(
                 } else {
                     Text("Choose a GGUF file to download:", color = MutedText, fontSize = 12.sp)
                     files.forEach { file ->
+                        // A language model is offered with its matching mmproj, so vision can be set
+                        // up with one tap (`docs/08-improvement-plan.md` §3.2).
+                        val alreadyInstalled = file.path.substringAfterLast('/') in installedFileNames
+                        val projectors = if (file.isProjectorCandidate) emptyList() else projectorsFor(files, file)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -708,9 +740,24 @@ private fun RemoteFilesDialog(
                                     fontSize = 10.sp,
                                 )
                             }
-                            SmallAction("Get", primary = true) {
-                                onDownload(file)
-                                onDismiss()
+                            if (alreadyInstalled) {
+                                Text("Installed", color = AccentMint, fontSize = 11.sp)
+                            } else {
+                                when (projectors.size) {
+                                    // One sibling: no ambiguity, so both start together.
+                                    1 -> SmallAction("Get + projector", primary = true) {
+                                        onDownloadWithProjector(file, projectors.single())
+                                        onDismiss()
+                                    }
+                                    // Several: ask which mmproj before downloading anything.
+                                    in 2..Int.MAX_VALUE -> SmallAction("Get + projector", primary = true) {
+                                        projectorChoice = ProjectorChoice(file, projectors)
+                                    }
+                                }
+                                SmallAction("Get", primary = true) {
+                                    onDownload(file)
+                                    onDismiss()
+                                }
                             }
                         }
                     }
@@ -719,6 +766,79 @@ private fun RemoteFilesDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Close", color = AccentBlue) }
+        },
+    )
+    projectorChoice?.let { choice ->
+        ProjectorPickerDialog(
+            choice = choice,
+            onPick = { projector ->
+                onDownloadWithProjector(choice.model, projector)
+                projectorChoice = null
+                onDismiss()
+            },
+            onDismiss = { projectorChoice = null },
+        )
+    }
+}
+
+/**
+ * Chooses which `mmproj` to download beside a language model when a repo offers several
+ * (`docs/08-improvement-plan.md` §3.2). Picking one starts `[downloadWithProjector]` and closes both
+ * dialogs; cancelling returns to the file list so another quant can be chosen instead.
+ */
+@Composable
+private fun ProjectorPickerDialog(
+    choice: ProjectorChoice,
+    onPick: (RemoteFile) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelBackground,
+        titleContentColor = PrimaryText,
+        textContentColor = MutedText,
+        title = { Text("Choose a projector", fontSize = 16.sp) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "This repository offers ${choice.projectors.size} projectors for the selected " +
+                        "model. Pick the one to download alongside it.",
+                    color = MutedText,
+                    fontSize = 12.sp,
+                )
+                choice.projectors.forEach { projector ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(PanelRaised)
+                            .padding(start = 11.dp, end = 7.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                projector.path,
+                                color = PrimaryText,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(formatBytes(projector.sizeBytes), color = MutedText, fontSize = 10.sp)
+                        }
+                        SmallAction("Get", primary = true) { onPick(projector) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = AccentBlue) }
         },
     )
 }
@@ -916,6 +1036,25 @@ private fun remoteLooksSmall(model: RemoteModel): Boolean {
     val text = (model.repoId.toString() + " " + model.tags.joinToString(" ")).lowercase(Locale.ROOT)
     return "small" in text || Regex("""(?:^|[^0-9])(?:0\.5|1|1\.5|2|3)b(?:[^a-z]|$)""").containsMatchIn(text)
 }
+
+/**
+ * The `mmproj` siblings [file] pairs with — empty when the listing holds none, one when the choice is
+ * unambiguous, several when the repo offers a pick (`docs/08-improvement-plan.md` §3.2). A remote file
+ * is judged by name affinity; the authoritative `clip.projector_type` check runs after download, in
+ * [LocalModelRepository.attachUnpairedProjectors].
+ */
+private fun projectorsFor(files: List<RemoteFile>, file: RemoteFile): List<RemoteFile> {
+    val pairing = selectRemoteProjector(architecture = null, modelName = file.path, files = files)
+    val candidates = when (pairing) {
+        is ProjectorPairing.Preselected -> listOf(pairing.candidate)
+        is ProjectorPairing.Multiple -> pairing.candidates
+        ProjectorPairing.Missing -> emptyList()
+    }
+    return candidates.mapNotNull { candidate -> files.firstOrNull { it.path == candidate.fileName } }
+}
+
+/** A language model whose "Get + projector" tap still needs the user to choose which mmproj. */
+private data class ProjectorChoice(val model: RemoteFile, val projectors: List<RemoteFile>)
 
 private fun sourceName(type: SourceType): String =
     if (type == SourceType.HUGGING_FACE) "Hugging Face" else "ModelScope"

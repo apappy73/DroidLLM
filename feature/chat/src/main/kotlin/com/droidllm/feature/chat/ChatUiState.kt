@@ -73,6 +73,11 @@ data class ChatUiState(
     val error: String? = null,
     val messages: List<ChatMessage> = emptyList(),
     val input: String = "",
+    /**
+     * The stored user turn being edited, or `null`. Set by Edit, which also seeds [input]; the next
+     * send replaces that turn and everything after it (`docs/06-ux-flows.md` §4).
+     */
+    val editingMessageId: Long? = null,
     val systemPrompt: String = "",
     val attachments: List<ChatAttachment> = emptyList(),
     val generating: Boolean = false,

@@ -45,15 +45,20 @@ measured tokens/sec and peak RSS, the Prism-vision decision, and the captured fi
 | Item | Value |
 |---|---|
 | Repo | `https://github.com/PrismML-Eng/llama.cpp` |
-| Branch/tag | pinned release **`prism-b12128-d7b2896`** (commit `d7b2896` / `81cd49f`) — **not** `prism-v6` |
+| Branch/tag | pinned release **`prism-b12220-41c86f7`** (commit `41c86f7`; full SHA via `git ls-remote --tags`) — supersedes `prism-b12128-d7b2896` (`d7b2896`); **not** `prism-v6` |
 | NDK | r28+ |
 | Target | `arm64-v8a`, `android-35` |
 | Flags | `-DLLAMA_BUILD_MTMD=ON`, `-DLLAMA_BUILD_TOOLS=OFF`, `-DBUILD_SHARED_LIBS=ON` |
 
-> ⚠️ **Verify before building:** (a) the tag `prism-b12128-d7b2896` exists in the fork's releases — the
+> ⚠️ **Verify before building:** (a) the tag `prism-b12220-41c86f7` exists in the fork's releases — the
 > fork's own docs referenced branch `prism` / dev line `prism-v7`; (b) the exact mtmd option name (it
 > has appeared as `LLAMA_BUILD_MTMD` but mtmd lives under `tools/mtmd/` and may be gated differently at
 > this commit). Record the resolved values in the memo.
+
+> **Pin bump (Nov 2026).** The pin has advanced to **`prism-b12220-41c86f7`** (Nov 24, 2026). The §11
+> executed results below were captured at `prism-b12128-d7b2896` and stand as the baseline; the new pin
+> adds the **Arm-CPU NEON repack for `PQ2_0`** and a faster penalty-sampling path, so §11.6 numbers should
+> be re-measured. `prism-b12232-f702476` (Nov 26) is CUDA-only — not the pin.
 
 ---
 
@@ -62,7 +67,7 @@ measured tokens/sec and peak RSS, the Prism-vision decision, and the captured fi
 ### A. Build validation
 | # | Task | Method | Acceptance criteria |
 |---|---|---|---|
-| A1 | Check out the pinned release | `git checkout prism-b12128-d7b2896` | exact commit recorded; matches the memo |
+| A1 | Check out the pinned release | `git checkout prism-b12220-41c86f7` | exact commit recorded; matches the memo |
 | A2 | Cross-compile `arm64-v8a` (NDK r28+) with the §3 flags | CMake + `android.toolchain.cmake` | build completes; `.so` set produced (`libllama`, `libggml*`, `libmtmd`) |
 | A3 | 16 KB LOAD alignment | `llvm-readelf -l <lib.so> \| grep LOAD` | every `.so` reports `0x4000` (16384) alignment |
 | A4 | Patch inventory | diff against upstream | list every manual patch; classify each as minor/local vs. deep |

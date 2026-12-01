@@ -1,6 +1,7 @@
 package com.droidllm.core.model
 
 import java.time.Instant
+import java.util.Locale
 
 /**
  * A model the app knows about locally — a language model, or a projector linked to one
@@ -45,3 +46,26 @@ data class LocalModel(
     /** Ordered files: one for a single-file model, N for a split one. */
     val files: List<ModelFile> = emptyList(),
 )
+
+/**
+ * The name worth showing for a GGUF whose header reports [generalName] (`general.name`).
+ *
+ * Some exports carry a placeholder (`"model"`, `"export"`) or a bare build hash there, which reads
+ * worse in the library than the file or repository name (`docs/06-ux-flows.md` §4). Returns the
+ * trimmed name when it identifies the model, or `null` so the caller keeps its own fallback.
+ */
+fun meaningfulModelName(generalName: String?): String? {
+    val name = generalName?.trim().orEmpty()
+    if (name.isEmpty()) return null
+    if (name.lowercase(Locale.ROOT) in PLACEHOLDER_MODEL_NAMES) return null
+    if (HASH_LIKE_NAME.matches(name)) return null
+    return name
+}
+
+/** Names a conversion tool writes into `general.name` when it has nothing better; never shown. */
+private val PLACEHOLDER_MODEL_NAMES = setOf(
+    "model", "export", "gguf", "unknown", "unnamed", "untitled", "none", "null", "test", "output", "converted",
+)
+
+/** A bare hex digest (no letters past `f`), e.g. a commit or export id rather than a name. */
+private val HASH_LIKE_NAME = Regex("^[0-9a-fA-F]{7,}$")

@@ -14,6 +14,7 @@ import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.ModelFile
 import com.droidllm.core.model.ModelState
 import com.droidllm.core.model.SourceType
+import com.droidllm.core.model.meaningfulModelName
 import com.droidllm.data.store.LocalModelRepository
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -68,7 +69,7 @@ class LocalFileSource(
             val fileName = fileNameOf(uri) ?: UNKNOWN_FILE_NAME
             LocalFileInspection(
                 documentUri = uri.toString(),
-                displayName = info.name ?: fileName,
+                displayName = meaningfulModelName(info.name) ?: fileName,
                 fileName = fileName,
                 sizeBytes = source.size,
                 kind = kindOf(info),

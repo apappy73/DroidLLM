@@ -308,6 +308,7 @@ class ChatViewModel(
             messages = emptyList(),
             input = "",
             attachments = emptyList(),
+            editingMessageId = null,
             stats = null,
             error = null,
             historyOpen = false,
@@ -326,6 +327,7 @@ class ChatViewModel(
                     systemPrompt = conversation.systemPrompt,
                     input = "",
                     attachments = emptyList(),
+                    editingMessageId = null,
                     stats = null,
                     error = null,
                     historyOpen = false,
@@ -352,6 +354,24 @@ class ChatViewModel(
         }
     }
 
+    // --- editing ---------------------------------------------------------------------------------
+
+    /**
+     * Seeds the composer with the user turn at [index] so it can be corrected and sent again
+     * (`docs/06-ux-flows.md` §4). Nothing is stored yet: the transcript is trimmed only when the
+     * edited turn is actually sent, so backing out leaves the chat untouched.
+     */
+    fun editMessage(index: Int) {
+        val snapshot = _state.value
+        if (snapshot.generating) return
+        val message = snapshot.messages.getOrNull(index) ?: return
+        if (message.role != MessageRole.USER) return
+        _state.update { it.copy(input = message.text, editingMessageId = message.id, error = null) }
+    }
+
+    /** Leaves edit mode without changing the transcript or the composer. */
+    fun cancelEdit() = _state.update { it.copy(editingMessageId = null) }
+
     // --- generation ------------------------------------------------------------------------------
 
     fun send() {
@@ -362,9 +382,23 @@ class ChatViewModel(
 
         val text = snapshot.input.trim()
         val attachments = snapshot.attachments
+        // An edit replaces the edited turn and everything after it; the same trim Retry uses.
+        val editingId = snapshot.editingMessageId
+        val editingIndex = editingId
+            ?.let { id -> snapshot.messages.indexOfFirst { it.id == id } }
+            ?: -1
+        val base = if (editingId != null && editingIndex >= 0) {
+            snapshot.messages.take(editingIndex)
+        } else {
+            snapshot.messages
+        }
 
         viewModelScope.launch {
             val conversationId = conversationIdFor(text)
+            if (editingId != null && editingIndex >= 0) {
+                history.deleteMessagesFrom(conversationId, editingId)
+            }
+
             // Persist before the state update so every rendered turn carries its row id, which is
             // what Retry trims and what the streamed reply is written back to.
             val userId = history.appendMessage(conversationId, MessageRole.USER, text)
@@ -372,7 +406,7 @@ class ChatViewModel(
 
             val turn = ChatMessage(MessageRole.USER, text, attachments, userId)
             val reply = ChatMessage(MessageRole.ASSISTANT, "", id = assistantId)
-            val messages = snapshot.messages + turn + reply
+            val messages = base + turn + reply
 
             _state.update {
                 it.copy(
@@ -380,6 +414,7 @@ class ChatViewModel(
                     messages = messages,
                     input = "",
                     attachments = emptyList(),
+                    editingMessageId = null,
                     generating = true,
                     stats = null,
                     error = null,

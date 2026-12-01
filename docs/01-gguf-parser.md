@@ -88,6 +88,7 @@ For each `tensor_info` entry, record the ggml **type id** and accumulate a histo
 | 42 | **Q2_0** | upstream from **b11556**, group 64; **ambiguous** — legacy Prism files also used id 42 with a group-128 packing. The fork's `gguf.cpp` detects this and refuses. Treat with care. |
 | 142 | **PQ2_0** | **PrismML fork only** — 2-bit, group-128 (id 142 confirmed) |
 | 143 | **PTQ1_0** | **PrismML fork only** — **ternary**, group-128, 1.75 bpw (id 143 confirmed) |
+| ? | **pq1_0** | **PrismML fork (new pin)** — `Q1_0` **binary** at group size **64**, for tensors whose width is a multiple of 64 but not 128; `llama-quantize` falls back `q1_0`→`pq1_0` for exactly those tensors. CPU/CUDA/Metal. **`ggml_type` id to confirm at the pin** (see pin bump in [05-native-build.md](./05-native-build.md)). |
 
 > Ids **41/42/142/143** and the wire geometry are now confirmed from the pinned fork source
 > ([07-phase0-spike.md §11.2](./07-phase0-spike.md)) **and** observed per file in real fixtures (§11.5):
@@ -111,6 +112,9 @@ Derived:
   a routing input (the shipped build is the fork; see [../PRJ-DEFINITION.md §3.2](../PRJ-DEFINITION.md)).
 - **Unknown type id** ⇒ do not fail the whole parse; record it and let the router warn. This is the
   forward-compatible path for new quants.
+- **New low-bit types** land in newer fork pins (`pq1_0` weight type; `pq2_0m` 2-bit KV-cache type). The
+  parser must treat any unlisted id as **unknown-but-tolerated** (recorded in `unknownTypeIds`), never a
+  hard failure — so a pin bump does not require a parser change just to keep loading.
 
 ## 4. Projector detection
 
