@@ -90,6 +90,7 @@ private fun DroidLlmNav(container: AppContainer) {
         modelDirectory = container.modelDirectory,
         projectorDirectory = File(context.filesDir, "projectors"),
         storageMaintenance = container.storageMaintenance,
+        device = container::device,
     )
     NavHost(navController = navController, startDestination = Destination.CHAT) {
         composable(Destination.CHAT) {

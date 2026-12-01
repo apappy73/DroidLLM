@@ -308,38 +308,51 @@ private fun UsageCard(usage: StorageUsage) {
 
 @Composable
 private fun ModelStorageRow(model: LocalModel, onRemove: () -> Unit) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 11.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(PanelRaised),
-            contentAlignment = Alignment.Center,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
         ) {
-            Text("◇", color = MutedText, fontSize = 15.sp)
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(PanelRaised),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("◇", color = MutedText, fontSize = 15.sp)
+            }
+            // The name owns the full row width and wraps, so long names read in full rather than
+            // being clipped by the Remove button.
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    model.displayName,
+                    color = PrimaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(formatBytes(model.sizeBytes), color = MutedText, fontSize = 9.sp)
+            }
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                model.displayName,
-                color = PrimaryText,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+        ) {
+            SmallAction(
+                label = "Remove",
+                enabled = model.state != ModelState.DOWNLOADING,
+                onClick = onRemove,
             )
-            Text(formatBytes(model.sizeBytes), color = MutedText, fontSize = 9.sp)
         }
-        SmallAction(
-            label = "Remove",
-            enabled = model.state != ModelState.DOWNLOADING,
-            onClick = onRemove,
-        )
     }
 }
 

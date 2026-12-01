@@ -8,13 +8,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.droidllm.core.model.AppSettings
+import com.droidllm.core.model.DeviceProfile
 import com.droidllm.core.model.DownloadStatus
 import com.droidllm.core.model.FileRole
 import com.droidllm.core.model.License
 import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.ModelFile
+import com.droidllm.core.model.ModelRecommender
 import com.droidllm.core.model.ModelState
+import com.droidllm.core.model.ModelSuggestion
 import com.droidllm.core.model.SourceType
+import com.droidllm.core.model.StarterModel
 import com.droidllm.core.model.meaningfulModelName
 import com.droidllm.data.sources.DownloadRequest
 import com.droidllm.data.sources.DownloadService
@@ -70,6 +74,14 @@ data class StorageUsage(
 
 data class LibraryUiState(
     val models: List<LocalModel> = emptyList(),
+    /**
+     * The device facts the "fits" checks are made against, or `null` until the profile has been read
+     * (`docs/08-improvement-plan.md` §2 A4). Nullable so the first frame shows no badge rather than a
+     * wrong one.
+     */
+    val device: DeviceProfile? = null,
+    /** The curated starter list judged against [device], best first (`docs/08-improvement-plan.md` §2 A4). */
+    val suggestions: List<ModelSuggestion> = emptyList(),
     val query: String = "gguf",
     val sourceType: SourceType = SourceType.HUGGING_FACE,
     val filter: RepositoryFilter = RepositoryFilter.ALL,
@@ -105,6 +117,8 @@ class LibraryViewModel(
     private val modelDirectory: File,
     private val projectorDirectory: File,
     private val storageMaintenance: StorageMaintenance,
+    /** Reads the current device profile; called once at construction for the starter recommendations. */
+    private val device: () -> DeviceProfile,
 ) : ViewModel() {
 
     private val appContext = context.applicationContext
@@ -117,6 +131,9 @@ class LibraryViewModel(
     private val downloadJobs = mutableMapOf<Long, Job>()
 
     init {
+        // Judged once against the device the app is running on; the starter list itself is static.
+        val profile = device()
+        _state.update { it.copy(device = profile, suggestions = ModelRecommender.suggest(profile)) }
         viewModelScope.launch {
             repository.observeAll().collect { models ->
                 _state.update { it.copy(models = models) }
@@ -252,6 +269,17 @@ class LibraryViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Opens a starter model's repository so its files can be browsed and downloaded
+     * (`docs/08-improvement-plan.md` §2 A4). The starter list is Hugging Face only, so the source is
+     * switched first when the user happens to be browsing ModelScope; otherwise `openRemoteModel`
+     * would look the repo up in the wrong catalogue.
+     */
+    fun openStarter(model: StarterModel) {
+        if (_state.value.sourceType != model.sourceType) setSource(model.sourceType)
+        openRemoteModel(RemoteModel(repoId = model.repoId))
     }
 
     fun openRemoteModel(model: RemoteModel) {
@@ -671,6 +699,7 @@ class LibraryViewModel(
         private val modelDirectory: File,
         private val projectorDirectory: File,
         private val storageMaintenance: StorageMaintenance,
+        private val device: () -> DeviceProfile,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -685,6 +714,7 @@ class LibraryViewModel(
                 modelDirectory,
                 projectorDirectory,
                 storageMaintenance,
+                device,
             ) as T
     }
 }

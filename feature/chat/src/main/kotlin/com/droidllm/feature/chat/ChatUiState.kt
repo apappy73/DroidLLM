@@ -58,6 +58,12 @@ data class SamplerSettings(
     val repeatPenalty: Float = 1.0f,
 )
 
+/**
+ * What a reply is doing right now, so the header can say so (`docs/08-improvement-plan.md` §2 A2):
+ * nothing, reading the prompt (after `GenerateEvent.Started`), or producing tokens.
+ */
+enum class GenerationPhase { IDLE, READING, GENERATING }
+
 /** Everything the chat screen renders. */
 data class ChatUiState(
     /** Selectable models — projector rows are paired to their LM, not chatted with. */
@@ -81,6 +87,10 @@ data class ChatUiState(
     val systemPrompt: String = "",
     val attachments: List<ChatAttachment> = emptyList(),
     val generating: Boolean = false,
+    /** Whether the current reply is reading its prompt or producing tokens (`docs/08-improvement-plan.md` §2 A2). */
+    val phase: GenerationPhase = GenerationPhase.IDLE,
+    /** Live decode speed of the run in progress; `null` until the first throttled sample arrives. */
+    val liveTokensPerSec: Double? = null,
     val stats: String? = null,
     val sampler: SamplerSettings = SamplerSettings(),
     /** Vision-only cap; `null` uses the projector's own default (`LoadParams.imageMaxTokens`). */

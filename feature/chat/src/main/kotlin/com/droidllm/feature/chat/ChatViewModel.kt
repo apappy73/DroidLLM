@@ -416,6 +416,8 @@ class ChatViewModel(
                     attachments = emptyList(),
                     editingMessageId = null,
                     generating = true,
+                    phase = GenerationPhase.READING,
+                    liveTokensPerSec = null,
                     stats = null,
                     error = null,
                 )
@@ -445,7 +447,14 @@ class ChatViewModel(
             val messages = snapshot.messages.take(index) + reply
 
             _state.update {
-                it.copy(messages = messages, generating = true, stats = null, error = null)
+                it.copy(
+                    messages = messages,
+                    generating = true,
+                    phase = GenerationPhase.READING,
+                    liveTokensPerSec = null,
+                    stats = null,
+                    error = null,
+                )
             }
 
             stream(engine, loaded, messages, reply.id)
@@ -482,7 +491,20 @@ class ChatViewModel(
         generateJob = viewModelScope.launch {
             engine.generate(loaded.session, prompt, params).collect { event ->
                 when (event) {
-                    is GenerateEvent.Token -> appendToAssistant(assistantIndex, event.text)
+                    is GenerateEvent.Started -> _state.update {
+                        it.copy(phase = GenerationPhase.READING)
+                    }
+                    is GenerateEvent.Token -> {
+                        appendToAssistant(assistantIndex, event.text)
+                        // The first token marks the move from reading the prompt to producing text.
+                        _state.update { state ->
+                            if (state.phase == GenerationPhase.GENERATING) state
+                            else state.copy(phase = GenerationPhase.GENERATING)
+                        }
+                    }
+                    is GenerateEvent.Progress -> _state.update {
+                        it.copy(liveTokensPerSec = event.tokensPerSec)
+                    }
                     is GenerateEvent.Stats -> _state.update {
                         it.copy(
                             stats = "%.1f tok/s · %d out · %d prompt"
@@ -494,12 +516,24 @@ class ChatViewModel(
                     }
                     is GenerateEvent.Finished -> {
                         _state.update {
-                            it.copy(generating = false, projectorLoaded = loaded.session.isProjectorLoaded)
+                            it.copy(
+                                generating = false,
+                                phase = GenerationPhase.IDLE,
+                                liveTokensPerSec = null,
+                                projectorLoaded = loaded.session.isProjectorLoaded,
+                            )
                         }
                         saveAssistant(assistantId, assistantIndex)
                     }
                     is GenerateEvent.Failed -> {
-                        _state.update { it.copy(generating = false, error = event.error.userMessage()) }
+                        _state.update {
+                            it.copy(
+                                generating = false,
+                                phase = GenerationPhase.IDLE,
+                                liveTokensPerSec = null,
+                                error = event.error.userMessage(),
+                            )
+                        }
                         // Whatever was streamed before the failure is kept rather than lost.
                         saveAssistant(assistantId, assistantIndex)
                     }

@@ -52,6 +52,19 @@ data class QuantizationInfo(
     /** True when a PrismML fork-only format ([GgmlType.PQ2_0] / [GgmlType.PTQ1_0]) is present. */
     val prismFormats: Boolean,
 ) {
+    /**
+     * The known [GgmlType] used by the most tensors — the quantisation the file is "mostly" in, so a
+     * Q4_K_M build reads `Q4_K` and a Prism build reads `PQ2_0`.
+     *
+     * Taken from [typeHistogram] rather than [types]: the latter is an unordered set, so picking from
+     * it surfaced whichever tensor happened to be scanned first (often `F32`, id 0).
+     */
+    val dominantType: GgmlType?
+        get() = typeHistogram.entries
+            .mapNotNull { (id, count) -> GgmlType.fromId(id)?.let { it to count } }
+            .maxByOrNull { it.second }
+            ?.first
+
     companion object {
         /** The fork-only type ids that mark a file as PrismML (`docs/01-gguf-parser.md` §8.7). */
         private val PRISM_TYPE_IDS = setOf(GgmlType.PQ2_0, GgmlType.PTQ1_0)

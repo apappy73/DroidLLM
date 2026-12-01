@@ -80,6 +80,24 @@ class GgufParserTest {
         )
         assertEquals(setOf(GgmlType.Q4_K, GgmlType.F16, GgmlType.Q6_K), info.quantization.types)
         assertEquals(4L, info.header.tensorCount)
+        assertEquals(GgmlType.Q4_K, info.quantization.dominantType)
+    }
+
+    @Test
+    fun `dominant type ignores a leading F32 tensor`() {
+        // `F32` (id 0) is often one of the first tensors in the table. The UI used to take the first
+        // element of the unordered `types` set and so labelled every model `F32`; the label must come
+        // from the tensor counts instead.
+        val info = parse(
+            GgufBuilder()
+                .tensor("output_norm.weight", listOf(1L), GgmlType.F32.id)
+                .tensor("a", listOf(1L), GgmlType.PQ2_0.id)
+                .tensor("b", listOf(1L), GgmlType.PQ2_0.id)
+                .tensor("c", listOf(1L), GgmlType.PQ2_0.id)
+                .build()
+        )
+
+        assertEquals(GgmlType.PQ2_0, info.quantization.dominantType)
     }
 
     @Test

@@ -410,10 +410,19 @@ private fun ChatHeader(
             }
         }
         Text(
-            text = state.stats ?: when {
-                state.loading -> "Preparing your model…"
-                state.loaded -> "On-device · ${state.contextLength} token context"
-                else -> "On-device · choose a model to begin"
+            // While a reply is being produced the header narrates the phase, so prefill (which can
+            // take seconds before the first token) no longer looks frozen and the speed is live
+            // (`docs/08-improvement-plan.md` §2 A2). Idle falls back to the last-run stats.
+            text = when (state.phase) {
+                GenerationPhase.READING -> "Reading your prompt…"
+                GenerationPhase.GENERATING -> state.liveTokensPerSec
+                    ?.let { "Generating · %.1f tok/s".format(it) }
+                    ?: "Generating…"
+                GenerationPhase.IDLE -> state.stats ?: when {
+                    state.loading -> "Preparing your model…"
+                    state.loaded -> "On-device · ${state.contextLength} token context"
+                    else -> "On-device · choose a model to begin"
+                }
             },
             modifier = Modifier.padding(start = 58.dp, bottom = 4.dp),
             style = MaterialTheme.typography.labelSmall,

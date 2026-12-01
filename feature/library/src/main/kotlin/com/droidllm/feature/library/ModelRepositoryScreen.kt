@@ -54,11 +54,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.droidllm.core.model.DeviceProfile
 import com.droidllm.core.model.FileRole
 import com.droidllm.core.model.LocalModel
+import com.droidllm.core.model.ModelRecommender
 import com.droidllm.core.model.ModelState
+import com.droidllm.core.model.ModelSuggestion
 import com.droidllm.core.model.ProjectorPairing
 import com.droidllm.core.model.SourceType
+import com.droidllm.core.model.StarterModel
 import com.droidllm.data.sources.RemoteFile
 import com.droidllm.data.sources.RemoteModel
 import com.droidllm.data.sources.ModelSource
@@ -93,6 +97,7 @@ fun rememberLibraryViewModel(
     modelDirectory: File,
     projectorDirectory: File,
     storageMaintenance: StorageMaintenance,
+    device: () -> DeviceProfile,
 ): LibraryViewModel {
     val context = LocalContext.current.applicationContext
     return viewModel(
@@ -107,6 +112,7 @@ fun rememberLibraryViewModel(
             modelDirectory = modelDirectory,
             projectorDirectory = projectorDirectory,
             storageMaintenance = storageMaintenance,
+            device = device,
         ),
     )
 }
@@ -137,6 +143,7 @@ fun ModelRepositoryRoute(
         onFilterChange = viewModel::setFilter,
         onLoadMore = viewModel::loadMore,
         onOpenModel = viewModel::openRemoteModel,
+        onOpenStarter = viewModel::openStarter,
         onCloseModel = viewModel::closeRemoteModel,
         onDownload = viewModel::download,
         onDownloadWithProjector = viewModel::downloadWithProjector,
@@ -159,6 +166,7 @@ fun ModelRepositoryScreen(
     onFilterChange: (RepositoryFilter) -> Unit,
     onLoadMore: () -> Unit,
     onOpenModel: (RemoteModel) -> Unit,
+    onOpenStarter: (StarterModel) -> Unit,
     onCloseModel: () -> Unit,
     onDownload: (RemoteFile) -> Unit,
     onDownloadWithProjector: (RemoteFile, RemoteFile) -> Unit,
@@ -270,6 +278,14 @@ fun ModelRepositoryScreen(
                 )
             }
 
+            // A brand-new user gets a short, hand-picked shelf rather than a blank page, and only the
+            // entries this device can actually run appear (`docs/08-improvement-plan.md` §2 A4).
+            val recommended = state.suggestions.filter { it.fits }
+            if (state.models.isEmpty() && recommended.isNotEmpty()) {
+                SectionLabel("Recommended for your device", recommended.size)
+                StarterModelCard(suggestions = recommended, onOpen = onOpenStarter)
+            }
+
             if (state.filter != RepositoryFilter.INSTALLED) {
                 SectionLabel("Available", available.size.takeIf { !state.searching })
                 when {
@@ -316,6 +332,7 @@ fun ModelRepositoryScreen(
             loading = state.loadingFiles,
             error = state.error,
             hasToken = !state.hfToken.isNullOrBlank(),
+            device = state.device,
             onDownload = onDownload,
             onDownloadWithProjector = onDownloadWithProjector,
             installedFileNames = installedFileNames,
@@ -515,70 +532,83 @@ private fun ModelRow(
     val isLoaded = model.id == loadedModelId
     val isProjector = model.projectorType != null
     val canLoad = model.state == ModelState.READY && !isProjector
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 13.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .padding(top = 4.dp)
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(if (isLoaded) AccentMint else MutedText.copy(alpha = 0.48f)),
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                model.displayName,
-                color = PrimaryText,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (isLoaded) AccentMint else MutedText.copy(alpha = 0.48f)),
             )
-            Text(
-                buildString {
-                    append(model.files.firstOrNull { it.role != FileRole.PROJECTOR }?.quantization
-                        ?.types?.firstOrNull()?.name ?: if (isProjector) "Vision projector" else "GGUF")
-                    append(" · ")
-                    append(formatBytes(model.sizeBytes))
-                    model.contextLength?.let { append(" · ctx ${formatTokenCount(it)}") }
-                },
-                color = MutedText,
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (model.hasVision) TagBadge("VISION", AccentBlue)
-                if (model.prismFormats) TagBadge("PRISM", Color(0xFFB69CFF))
-                when (model.state) {
-                    ModelState.DOWNLOADING -> TagBadge("DOWNLOADING", AccentAmber)
-                    ModelState.ERROR -> TagBadge("NEEDS ATTENTION", ErrorRed)
-                    ModelState.IMPORTED -> TagBadge("CHECKING FILES", AccentAmber)
-                    ModelState.DISCOVERED, ModelState.DOWNLOADED -> TagBadge("NOT READY", MutedText)
-                    ModelState.READY -> Unit
+            // The name owns the full row width and wraps, so a long repo/quant name reads in full
+            // instead of being clipped by the action buttons (`docs/08-improvement-plan.md` §3).
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    model.displayName,
+                    color = PrimaryText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    buildString {
+                        append(model.files.firstOrNull { it.role != FileRole.PROJECTOR }?.quantization
+                            ?.dominantType?.name ?: if (isProjector) "Vision projector" else "GGUF")
+                        append(" · ")
+                        append(formatBytes(model.sizeBytes))
+                        model.contextLength?.let { append(" · ctx ${formatTokenCount(it)}") }
+                    },
+                    color = MutedText,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (model.hasVision) TagBadge("VISION", AccentBlue)
+                    if (model.prismFormats) TagBadge("PRISM", Color(0xFFB69CFF))
+                    when (model.state) {
+                        ModelState.DOWNLOADING -> TagBadge("DOWNLOADING", AccentAmber)
+                        ModelState.ERROR -> TagBadge("NEEDS ATTENTION", ErrorRed)
+                        ModelState.IMPORTED -> TagBadge("CHECKING FILES", AccentAmber)
+                        ModelState.DISCOVERED, ModelState.DOWNLOADED -> TagBadge("NOT READY", MutedText)
+                        ModelState.READY -> Unit
+                    }
                 }
-            }
-            if (download != null) {
-                val total = download.totalBytes?.takeIf { it > 0L }
-                val fraction = total?.let { (download.downloadedBytes.toFloat() / it).coerceIn(0f, 1f) }
-                if (fraction != null) {
-                    androidx.compose.material3.LinearProgressIndicator(
-                        progress = { fraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(CircleShape),
-                        color = AccentBlue,
-                        trackColor = PanelRaised,
-                    )
+                if (download != null) {
+                    val total = download.totalBytes?.takeIf { it > 0L }
+                    val fraction = total?.let { (download.downloadedBytes.toFloat() / it).coerceIn(0f, 1f) }
+                    if (fraction != null) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(CircleShape),
+                            color = AccentBlue,
+                            trackColor = PanelRaised,
+                        )
+                    }
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Actions sit on their own line, right-aligned, so they never squeeze the name
+        // (`docs/08-improvement-plan.md` §3).
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+        ) {
             when {
                 isLoaded -> SmallAction("Loaded", enabled = false)
                 canLoad -> SmallAction("Load", primary = true) { onLoadModel(model.id) }
@@ -607,46 +637,130 @@ private fun RemoteModelCard(
     ) {
         models.forEachIndexed { index, model ->
             if (index > 0) androidx.compose.material3.HorizontalDivider(color = PanelStroke.copy(alpha = 0.75f))
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 13.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(MutedText.copy(alpha = 0.45f)),
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(MutedText.copy(alpha = 0.45f)),
+                    )
+                    // The repository name owns the full row width and wraps, so a long `owner/name`
+                    // reads in full instead of being clipped by the Get button
+                    // (`docs/08-improvement-plan.md` §3).
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            model.repoId.name,
+                            color = PrimaryText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            model.repoId.toString(),
+                            color = MutedText,
+                            fontSize = 10.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (model.repoId.toString() in installedRepoIds) TagBadge("INSTALLED", AccentMint)
+                            if (remoteIsVision(model)) TagBadge("VISION", AccentBlue)
+                            if (remoteIsCoder(model)) TagBadge("CODER", Color(0xFF92B5CE))
+                            model.license?.name?.takeIf(String::isNotBlank)?.let { TagBadge(it.uppercase(), MutedText) }
+                            // The whole repository, not one file: a repo holds several quantisations, so
+                            // the label reads "total" and only appears once the lookup has answered.
+                            model.sizeBytes?.let {
+                                Text("≈ ${formatBytes(it)} total", color = MutedText, fontSize = 10.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                // Get sits on its own line, right-aligned, so it never squeezes the name
+                // (`docs/08-improvement-plan.md` §3).
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                ) {
+                    SmallAction("↓ Get", primary = true) { onOpen(model) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The "Recommended for your device" shelf (`docs/08-improvement-plan.md` §2 A4): a handful of
+ * hand-picked starter models this device can run, each with its quantisation and download size. Get
+ * opens the model's repository so a file is picked and downloaded as usual. The name owns the full
+ * width and the action sits on its own line, per §3.
+ */
+@Composable
+private fun StarterModelCard(suggestions: List<ModelSuggestion>, onOpen: (StarterModel) -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(17.dp))
+            .background(PanelBackground)
+            .border(1.dp, PanelStroke, RoundedCornerShape(17.dp)),
+    ) {
+        suggestions.forEachIndexed { index, suggestion ->
+            if (index > 0) androidx.compose.material3.HorizontalDivider(color = PanelStroke.copy(alpha = 0.75f))
+            val model = suggestion.model
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 13.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        model.repoId.name,
+                        model.displayName,
                         color = PrimaryText,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(model.repoId.toString(), color = MutedText, fontSize = 10.sp, maxLines = 1)
+                    Text(
+                        model.blurb,
+                        color = MutedText,
+                        fontSize = 10.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (model.repoId.toString() in installedRepoIds) TagBadge("INSTALLED", AccentMint)
-                        if (remoteIsVision(model)) TagBadge("VISION", AccentBlue)
-                        if (remoteIsCoder(model)) TagBadge("CODER", Color(0xFF92B5CE))
-                        model.license?.name?.takeIf(String::isNotBlank)?.let { TagBadge(it.uppercase(), MutedText) }
-                        // The whole repository, not one file: a repo holds several quantisations, so
-                        // the label reads "total" and only appears once the lookup has answered.
-                        model.sizeBytes?.let {
-                            Text("≈ ${formatBytes(it)} total", color = MutedText, fontSize = 10.sp, maxLines = 1)
-                        }
+                        TagBadge(model.quantization, MutedText)
+                        TagBadge("FITS", AccentMint)
+                        if (model.vision) TagBadge("VISION", AccentBlue)
+                        Text("≈ ${formatBytes(model.totalBytes)}", color = MutedText, fontSize = 10.sp, maxLines = 1)
                     }
                 }
-                SmallAction("↓ Get", primary = true) { onOpen(model) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                ) {
+                    SmallAction("↓ Get", primary = true) { onOpen(model) }
+                }
             }
         }
     }
@@ -659,6 +773,7 @@ private fun RemoteFilesDialog(
     loading: Boolean,
     error: String?,
     hasToken: Boolean,
+    device: DeviceProfile?,
     onDownload: (RemoteFile) -> Unit,
     onDownloadWithProjector: (RemoteFile, RemoteFile) -> Unit,
     installedFileNames: Set<String>,
@@ -714,49 +829,84 @@ private fun RemoteFilesDialog(
                         // up with one tap (`docs/08-improvement-plan.md` §3.2).
                         val alreadyInstalled = file.path.substringAfterLast('/') in installedFileNames
                         val projectors = if (file.isProjectorCandidate) emptyList() else projectorsFor(files, file)
-                        Row(
+                        // Judged before the download, so a multi-GB quant is not pulled onto a device
+                        // that cannot hold it (`docs/08-improvement-plan.md` §2 A4). A projector's own
+                        // size says nothing about the run it joins, so it is left unjudged.
+                        val fits = if (file.isProjectorCandidate) null else device?.let {
+                            ModelRecommender.fits(it, file.sizeBytes)
+                        }
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(PanelRaised)
-                                .padding(start = 11.dp, end = 7.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            // The file name owns the full width and wraps, so a long
+                            // `subdir/model-Q4_K_M.gguf` reads in full instead of being clipped by the
+                            // Get buttons (`docs/08-improvement-plan.md` §3).
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     file.path,
                                     color = PrimaryText,
                                     fontSize = 11.sp,
-                                    maxLines = 2,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     buildString {
+                                        // For a remote file the quantisation only exists in its name,
+                                        // so it is read back out of it (best effort) rather than waiting
+                                        // for the header parse that runs after download.
+                                        quantizationFromFileName(file.path)?.let {
+                                            append(it)
+                                            append(" · ")
+                                        }
                                         append(formatBytes(file.sizeBytes))
                                         if (file.isProjectorCandidate) append(" · possible projector")
                                     },
                                     color = MutedText,
                                     fontSize = 10.sp,
                                 )
+                                // What the file will cost in memory once loaded, so the choice is not
+                                // made blind (`docs/08-improvement-plan.md` §2 A4).
+                                if (fits != null) {
+                                    Text(
+                                        buildString {
+                                            append("≈ ")
+                                            append(formatBytes(ModelRecommender.estimateBytes(file.sizeBytes)))
+                                            append(if (fits) " RAM · runs on this device" else " RAM · may be too big for this device")
+                                        },
+                                        color = if (fits) AccentMint else ErrorRed,
+                                        fontSize = 10.sp,
+                                    )
+                                }
                             }
-                            if (alreadyInstalled) {
-                                Text("Installed", color = AccentMint, fontSize = 11.sp)
-                            } else {
-                                when (projectors.size) {
-                                    // One sibling: no ambiguity, so both start together.
-                                    1 -> SmallAction("Get + projector", primary = true) {
-                                        onDownloadWithProjector(file, projectors.single())
+                            // Actions sit on their own line, right-aligned, so they never squeeze the name.
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                            ) {
+                                if (alreadyInstalled) {
+                                    Text("Installed", color = AccentMint, fontSize = 11.sp)
+                                } else {
+                                    when (projectors.size) {
+                                        // One sibling: no ambiguity, so both start together.
+                                        1 -> SmallAction("Get + projector", primary = true) {
+                                            onDownloadWithProjector(file, projectors.single())
+                                            onDismiss()
+                                        }
+                                        // Several: ask which mmproj before downloading anything.
+                                        in 2..Int.MAX_VALUE -> SmallAction("Get + projector", primary = true) {
+                                            projectorChoice = ProjectorChoice(file, projectors)
+                                        }
+                                    }
+                                    SmallAction("Get", primary = true) {
+                                        onDownload(file)
                                         onDismiss()
                                     }
-                                    // Several: ask which mmproj before downloading anything.
-                                    in 2..Int.MAX_VALUE -> SmallAction("Get + projector", primary = true) {
-                                        projectorChoice = ProjectorChoice(file, projectors)
-                                    }
-                                }
-                                SmallAction("Get", primary = true) {
-                                    onDownload(file)
-                                    onDismiss()
                                 }
                             }
                         }
@@ -813,26 +963,41 @@ private fun ProjectorPickerDialog(
                     fontSize = 12.sp,
                 )
                 choice.projectors.forEach { projector ->
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(PanelRaised)
-                            .padding(start = 11.dp, end = 7.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 projector.path,
                                 color = PrimaryText,
                                 fontSize = 11.sp,
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(formatBytes(projector.sizeBytes), color = MutedText, fontSize = 10.sp)
+                            Text(
+                                buildString {
+                                    quantizationFromFileName(projector.path)?.let {
+                                        append(it)
+                                        append(" · ")
+                                    }
+                                    append(formatBytes(projector.sizeBytes))
+                                },
+                                color = MutedText,
+                                fontSize = 10.sp,
+                            )
                         }
-                        SmallAction("Get", primary = true) { onPick(projector) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                        ) {
+                            SmallAction("Get", primary = true) { onPick(projector) }
+                        }
                     }
                 }
             }
@@ -1073,6 +1238,31 @@ internal fun formatBytes(bytes: Long): String {
 
 private fun formatTokenCount(count: Int): String =
     if (count >= 1000) "${count / 1000}k" else count.toString()
+
+/**
+ * The quantisation a remote GGUF file advertises in its name (`model-Q4_K_M.gguf` → `Q4_K_M`), or
+ * `null` when the name carries none. A remote file has no parsed header yet, so its name is the only
+ * place this is available before download; the token is matched against the known ggml labels rather
+ * than guessed, so a name without one simply shows nothing.
+ */
+internal fun quantizationFromFileName(path: String): String? =
+    QUANT_TOKEN.findAll(path.substringAfterLast('/'))
+        .map { it.value.uppercase(Locale.ROOT) }
+        .firstOrNull { it in QUANT_LABELS }
+
+/** A candidate token in a file name: letters/digits containing at least one digit, e.g. `Q4_K_M`. */
+private val QUANT_TOKEN = Regex("[A-Za-z0-9]*[0-9][A-Za-z0-9_]*")
+
+/** ggml quantisation labels as they appear in file names, `_S`/`_M`/`_L` variants included. */
+private val QUANT_LABELS = setOf(
+    "F32", "F16", "BF16",
+    "Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0",
+    "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q8_K",
+    "Q3_K_S", "Q3_K_M", "Q3_K_L", "Q4_K_S", "Q4_K_M", "Q5_K_S", "Q5_K_M",
+    "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M",
+    "IQ3_XXS", "IQ3_XS", "IQ3_S", "IQ3_M", "IQ4_XS", "IQ4_NL",
+    "PQ2_0", "PTQ1_0",
+)
 
 private class PersistableOpenMultipleDocuments : ActivityResultContracts.OpenMultipleDocuments() {
     override fun createIntent(context: Context, input: Array<String>): Intent =

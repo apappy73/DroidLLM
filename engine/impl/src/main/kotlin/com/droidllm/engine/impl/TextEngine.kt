@@ -28,6 +28,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
+ * How often a live decode-rate sample is taken while tokens stream (`docs/08-improvement-plan.md`
+ * §2 A2): often enough for the header to feel live, rarely enough not to flood the event channel.
+ */
+private const val PROGRESS_INTERVAL_NANOS = 250_000_000L
+
+/**
  * The text runtime (`docs/04-engine-api.md` §2): standard text decode over the PrismML fork, native
  * code reached only through [NativeEngine].
  *
@@ -139,9 +145,9 @@ class TextEngine internal constructor(
 
 /**
  * Drives one native prompt/response cycle and turns it into a [GenerateEvent] stream
- * (`docs/04-engine-api.md` §4): token stitching, stop-string buffering, stats and the result-code
- * mapping. Shared by [TextEngine] and [VisionEngine], which differ only in the native call they
- * pass as [run].
+ * (`docs/04-engine-api.md` §4): token stitching, stop-string buffering, live progress, stats and the
+ * result-code mapping. Shared by [TextEngine] and [VisionEngine], which differ only in the native
+ * call they pass as [run].
  *
  * @param handle reads the live native handle when collection starts; `0` means the model was
  *   unloaded and the stream fails instead of decoding.
@@ -160,6 +166,11 @@ internal fun streamGeneration(
         return@flow
     }
 
+    // Prefill can take seconds before the first token is produced, so the caller is told a run has
+    // begun straight away rather than waiting on output (`docs/08-improvement-plan.md` §2 A2). The
+    // decode call has not started yet, so reading the engine's prompt count here stays in order.
+    emit(GenerateEvent.Started(native.promptTokens(liveHandle)))
+
     val generatedTokens = AtomicInteger(0)
     val lastTokenId = AtomicInteger(-1)
     val stitcher = Utf8Stitcher()
@@ -172,16 +183,39 @@ internal fun streamGeneration(
         // alongside on the single decode thread.
         val events = Channel<GenerateEvent>(Channel.UNLIMITED)
         val completion = CompletableDeferred<Int>()
+        // The window the live decode rate is measured over; touched only from the decode thread.
+        var rateWindowStartNanos = 0L
+        var rateWindowStartCount = 0
 
         val sink = object : TokenSink {
             override fun onToken(bytes: ByteArray, tokenId: Int): Boolean {
-                generatedTokens.incrementAndGet()
+                val count = generatedTokens.incrementAndGet()
                 val text = stitcher.accept(bytes)
                 if (text.isNotEmpty()) {
                     val emit = stopBuffer.accept(text)
                     if (emit.isNotEmpty()) {
                         lastTokenId.set(tokenId)
                         events.trySend(GenerateEvent.Token(emit, tokenId))
+                    }
+                }
+
+                // A live rate, sampled at most every [PROGRESS_INTERVAL_NANOS] so the channel is not
+                // flooded (`docs/08-improvement-plan.md` §2 A2). The window opens on the first token,
+                // so prefill time is not counted against decode throughput; both fields are only ever
+                // touched from this, the single decode thread (`docs/04-engine-api.md` §7).
+                val now = System.nanoTime()
+                if (rateWindowStartNanos == 0L) {
+                    rateWindowStartNanos = now
+                    rateWindowStartCount = count
+                } else {
+                    val windowNanos = now - rateWindowStartNanos
+                    if (windowNanos >= PROGRESS_INTERVAL_NANOS) {
+                        val decoded = count - rateWindowStartCount
+                        events.trySend(
+                            GenerateEvent.Progress(count, decoded / (windowNanos / 1e9)),
+                        )
+                        rateWindowStartNanos = now
+                        rateWindowStartCount = count
                     }
                 }
                 // false stops the decode loop once a stop string has been seen.
