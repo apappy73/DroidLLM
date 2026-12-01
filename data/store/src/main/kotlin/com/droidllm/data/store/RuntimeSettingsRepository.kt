@@ -1,6 +1,7 @@
 package com.droidllm.data.store
 
 import com.droidllm.core.model.AccelerationMode
+import com.droidllm.core.model.KvCacheMode
 import com.droidllm.core.model.RuntimeSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -28,6 +29,10 @@ private fun RuntimeSettingsEntity.toDomain() = RuntimeSettings(
     // A row written before the flag existed has null here; absence means "off".
     experimentalVulkan = experimentalVulkan ?: false,
     gpuLayers = gpuLayers,
+    // A null or unrecognised name reads back as the full-precision default, so an upgrade never
+    // silently quantizes the cache.
+    kvCache = runCatching { KvCacheMode.valueOf(kvCache.orEmpty()) }
+        .getOrDefault(KvCacheMode.F16),
 )
 
 private fun RuntimeSettings.toEntity() = RuntimeSettingsEntity(
@@ -36,4 +41,5 @@ private fun RuntimeSettings.toEntity() = RuntimeSettingsEntity(
     acceleration = acceleration.name,
     gpuLayers = gpuLayers,
     experimentalVulkan = experimentalVulkan,
+    kvCache = kvCache.name,
 )

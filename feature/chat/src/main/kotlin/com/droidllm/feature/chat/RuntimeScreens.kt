@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.droidllm.core.model.AccelerationMode
+import com.droidllm.core.model.KvCacheMode
 import com.droidllm.core.model.RuntimeSettings
 import kotlin.math.roundToInt
 
@@ -84,6 +85,7 @@ fun RuntimeSettingsScreen(
     var acceleration by remember(state.runtime) { mutableStateOf(state.runtime.acceleration) }
     var experimentalVulkan by remember(state.runtime) { mutableStateOf(state.runtime.experimentalVulkan) }
     var gpuLayers by remember(state.runtime) { mutableStateOf(state.runtime.gpuLayers) }
+    var kvCache by remember(state.runtime) { mutableStateOf(state.runtime.kvCache) }
 
     Scaffold(
         topBar = {
@@ -243,6 +245,27 @@ fun RuntimeSettingsScreen(
                 }
             }
 
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Save memory", style = MaterialTheme.typography.labelMedium)
+                    // The KV cache is what makes a long context possible; storing it at a narrower
+                    // type fits far more context in the same memory (`docs/08-improvement-plan.md`
+                    // §5.3 D5). Off by default, since a quantized cache trades a little quality.
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KvCacheChip("Off", KvCacheMode.F16, kvCache) { kvCache = it }
+                        KvCacheChip("Q8_0", KvCacheMode.Q8_0, kvCache) { kvCache = it }
+                        KvCacheChip("2-bit", KvCacheMode.PQ2_0M, kvCache) { kvCache = it }
+                    }
+                    Text(
+                        text = kvCacheHint(kvCache),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+
             Button(
                 onClick = {
                     onApply(
@@ -252,6 +275,7 @@ fun RuntimeSettingsScreen(
                             acceleration = acceleration,
                             experimentalVulkan = experimentalVulkan,
                             gpuLayers = gpuLayers,
+                            kvCache = kvCache,
                         ),
                     )
                 },
@@ -365,6 +389,32 @@ private fun AccelerationChip(
         enabled = enabled,
         label = { Text(label) },
     )
+}
+
+/** One choice of the KV-cache preset selector (`docs/08-improvement-plan.md` §5.3 D5). */
+@Composable
+private fun KvCacheChip(
+    label: String,
+    mode: KvCacheMode,
+    selected: KvCacheMode,
+    onSelect: (KvCacheMode) -> Unit,
+) {
+    FilterChip(
+        selected = selected == mode,
+        onClick = { onSelect(mode) },
+        label = { Text(label) },
+    )
+}
+
+/** One line explaining what the chosen KV-cache preset will do on the next load. */
+private fun kvCacheHint(mode: KvCacheMode): String = when (mode) {
+    KvCacheMode.F16 ->
+        "Full precision (default). Nothing is saved, so the context costs the most memory."
+    KvCacheMode.Q8_0 ->
+        "Shrinks the cache at little quality cost — the safe way to fit a longer context."
+    KvCacheMode.PQ2_0M ->
+        "2-bit cache, the smallest; roughly doubles usable context on small-memory devices, at " +
+            "some quality cost."
 }
 
 /** One line explaining what the chosen backend will do on a device with these capabilities. */

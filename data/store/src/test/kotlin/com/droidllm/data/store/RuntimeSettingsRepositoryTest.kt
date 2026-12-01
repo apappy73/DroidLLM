@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.droidllm.core.model.AccelerationMode
+import com.droidllm.core.model.KvCacheMode
 import com.droidllm.core.model.RuntimeSettings
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -52,6 +53,7 @@ class RuntimeSettingsRepositoryTest {
                 acceleration = AccelerationMode.GPU,
                 experimentalVulkan = true,
                 gpuLayers = 24,
+                kvCache = KvCacheMode.PQ2_0M,
             ),
         )
         val stored = repository.observe().first()
@@ -60,6 +62,7 @@ class RuntimeSettingsRepositoryTest {
         assertEquals(AccelerationMode.GPU, stored.acceleration)
         assertTrue(stored.experimentalVulkan)
         assertEquals(24, stored.gpuLayers)
+        assertEquals(KvCacheMode.PQ2_0M, stored.kvCache)
 
         // A second save overwrites the same row rather than adding one.
         repository.save(RuntimeSettings(nThreads = null, contextLength = null))
@@ -71,5 +74,7 @@ class RuntimeSettingsRepositoryTest {
         assertEquals(AccelerationMode.AUTO, reset.acceleration)
         assertFalse(reset.experimentalVulkan)
         assertNull(reset.gpuLayers)
+        // The KV-cache preset defaults back to full precision when the row omits it.
+        assertEquals(KvCacheMode.F16, reset.kvCache)
     }
 }

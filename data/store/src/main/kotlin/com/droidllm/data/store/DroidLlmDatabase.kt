@@ -24,7 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RuntimeSettingsEntity::class,
         AppSettingsEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class DroidLlmDatabase : RoomDatabase() {
@@ -141,6 +141,18 @@ abstract class DroidLlmDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the KV-cache precision preset to the runtime-settings row
+         * (`docs/08-improvement-plan.md` §5.3 D5). The column is nullable: an existing row reads
+         * back as `null`, which is the full-precision default, so an upgrade never silently
+         * quantizes the cache.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `runtime_settings` ADD COLUMN `kvCache` TEXT")
+            }
+        }
+
         fun create(context: Context): DroidLlmDatabase =
             Room.databaseBuilder(context.applicationContext, DroidLlmDatabase::class.java, NAME)
                 .addMigrations(
@@ -151,6 +163,7 @@ abstract class DroidLlmDatabase : RoomDatabase() {
                     MIGRATION_5_6,
                     MIGRATION_6_7,
                     MIGRATION_7_8,
+                    MIGRATION_8_9,
                 )
                 .build()
     }

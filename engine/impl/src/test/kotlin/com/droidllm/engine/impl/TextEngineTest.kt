@@ -10,6 +10,7 @@ import com.droidllm.engine.api.ChatTurn
 import com.droidllm.engine.api.EngineError
 import com.droidllm.engine.api.EngineException
 import com.droidllm.engine.api.GenerateEvent
+import com.droidllm.engine.api.KvCacheType
 import com.droidllm.engine.api.LoadParams
 import com.droidllm.engine.api.Prompt
 import com.droidllm.engine.api.SamplingParams
@@ -178,6 +179,34 @@ class TextEngineTest {
     }
 
     @Test
+    fun `a quantized KV cache request reaches the native load`() = runBlocking {
+        val native = FakeNative()
+        val engine = TextEngine(native)
+
+        engine.load(
+            textPlan(),
+            LoadParams(
+                contextLength = 512,
+                kvTypeK = KvCacheType.PQ2_0M,
+                kvTypeV = KvCacheType.PQ2_0M,
+            ),
+        )
+
+        // The ids mirror the fork's ggml_type enum: PQ2_0M is GGML_TYPE_PQ2_0M (145) (D5).
+        assertEquals(145, native.kvTypeKLastSeen)
+        assertEquals(145, native.kvTypeVLastSeen)
+    }
+
+    @Test
+    fun `unused KV cache types leave the native default in place`() {
+        // 0 is the "unset" code the JNI reads as "keep F16"; Q8_0 is the fork's GGML_TYPE_Q8_0.
+        assertEquals(0, (null as KvCacheType?).nativeCode())
+        assertEquals(0, KvCacheType.F16.nativeCode())
+        assertEquals(8, KvCacheType.Q8_0.nativeCode())
+        assertEquals(145, KvCacheType.PQ2_0M.nativeCode())
+    }
+
+    @Test
     fun `an unsupported plan cannot be loaded`() {
         val engine = TextEngine(FakeNative())
         val plan = EnginePlan.Unsupported(RouterError.MissingProjector)
@@ -233,6 +262,12 @@ internal class FakeNative : NativeEngine {
     var blockUntilCancelled = false
     var loadProjectorResult = PROJECTOR_OK
 
+    /** KV-cache types the last loadModel() handed over, as native ggml_type ids. */
+    var kvTypeKLastSeen = 0
+        private set
+    var kvTypeVLastSeen = 0
+        private set
+
     val pieces = mutableListOf<ByteArray>()
     val started = CompletableDeferred<Unit>()
     val freedHandles = mutableListOf<Long>()
@@ -255,7 +290,13 @@ internal class FakeNative : NativeEngine {
         nThreads: Int,
         nThreadsBatch: Int,
         nGpuLayers: Int,
-    ): Long = loadResult
+        kvTypeK: Int,
+        kvTypeV: Int,
+    ): Long {
+        kvTypeKLastSeen = kvTypeK
+        kvTypeVLastSeen = kvTypeV
+        return loadResult
+    }
 
     override fun loadProjector(
         handle: Long,

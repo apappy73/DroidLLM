@@ -11,6 +11,7 @@ import com.droidllm.core.model.ModelFile
 import com.droidllm.core.model.ModelFiles
 import com.droidllm.engine.api.ChatTurn
 import com.droidllm.engine.api.GenerateEvent
+import com.droidllm.engine.api.KvCacheType
 import com.droidllm.engine.api.LoadParams
 import com.droidllm.engine.api.Prompt
 import com.droidllm.engine.api.SamplingParams
@@ -28,6 +29,10 @@ import org.junit.runner.RunWith
  *
  * The accelerator is opt-in and never selected automatically, so [pq2_0_loads_and_generates_on_the_cpu]
  * is the default-path check: it loads the `PQ2_0` model with `nGpuLayers = 0` and asserts output.
+ *
+ * The same class also carries the D5 KV-cache spikes (§5.3):
+ * [pq2_0m_kv_cache_generates_on_the_cpu] and [q8_0_kv_cache_generates_on_the_cpu]. They reuse the
+ * CPU leg and stage the same model, changing only the requested cache types.
  *
  * A non-zero `nGpuLayers` is the opt-in — it is what the runtime screen's experimental GPU toggle
  * produces — so [pq2_0_loads_and_generates_on_the_gpu_when_opted_in] runs that leg, but only when the
@@ -76,6 +81,41 @@ class AccelerationDeviceTest {
         assertTrue("GPU-offload path produced no output", gpu.isNotBlank())
     }
 
+    /**
+     * On-device spike for D5 (`docs/08-improvement-plan.md` §5.3): the smallest KV cache, Prism's
+     * 2-bit `pq2_0m`, on the default CPU path.
+     *
+     * The engine's flash-attention default is AUTO, so the requirement a quantized V cache imposes
+     * enables itself. If the CPU lacks the `pq2_0m` codec the context fails to initialise and
+     * `engine.load` throws, which is the signal to fall back to the conservative `Q8_0` leg below.
+     */
+    @Test
+    fun pq2_0m_kv_cache_generates_on_the_cpu() = runBlocking {
+        val plan = planForStagedModel()
+        val text = runOnce(
+            plan,
+            nGpuLayers = 0,
+            tag = "cpu+pq2_0m-kv",
+            kvTypeK = KvCacheType.PQ2_0M,
+            kvTypeV = KvCacheType.PQ2_0M,
+        )
+        assertTrue("pq2_0m KV-cache path produced no output", text.isNotBlank())
+    }
+
+    /** The conservative D5 fallback: an `Q8_0` K/V cache on the default CPU path. */
+    @Test
+    fun q8_0_kv_cache_generates_on_the_cpu() = runBlocking {
+        val plan = planForStagedModel()
+        val text = runOnce(
+            plan,
+            nGpuLayers = 0,
+            tag = "cpu+q8_0-kv",
+            kvTypeK = KvCacheType.Q8_0,
+            kvTypeV = KvCacheType.Q8_0,
+        )
+        assertTrue("Q8_0 KV-cache path produced no output", text.isNotBlank())
+    }
+
     /** Resolves the staged model into a text plan, or skips when nothing is staged. */
     private fun planForStagedModel(): EnginePlan {
         val path = resolveModel()
@@ -98,11 +138,22 @@ class AccelerationDeviceTest {
         )
     }
 
-    /** Loads with [nGpuLayers], decodes a fixed prompt, logs the rate, and returns the text. */
-    private suspend fun runOnce(plan: EnginePlan, nGpuLayers: Int, tag: String): String {
+    /** Loads with [nGpuLayers] and the given KV types, decodes a fixed prompt, logs the rate. */
+    private suspend fun runOnce(
+        plan: EnginePlan,
+        nGpuLayers: Int,
+        tag: String,
+        kvTypeK: KvCacheType? = null,
+        kvTypeV: KvCacheType? = null,
+    ): String {
         val loaded = engine.load(
             plan,
-            LoadParams(contextLength = CONTEXT_TOKENS, nGpuLayers = nGpuLayers),
+            LoadParams(
+                contextLength = CONTEXT_TOKENS,
+                nGpuLayers = nGpuLayers,
+                kvTypeK = kvTypeK,
+                kvTypeV = kvTypeV,
+            ),
         )
         try {
             val start = System.nanoTime()

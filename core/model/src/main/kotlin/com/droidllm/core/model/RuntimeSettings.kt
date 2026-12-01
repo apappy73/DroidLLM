@@ -11,6 +11,17 @@ package com.droidllm.core.model
 enum class AccelerationMode { AUTO, GPU, NPU, CPU }
 
 /**
+ * The KV-cache precision preset the runtime asks for at load time
+ * (`docs/08-improvement-plan.md` §5.3 D5). The cache is what makes a long context possible, and
+ * storing its keys/values at a narrower type shrinks it — trading a little quality for a lot more
+ * context. [F16] is the engine's full-precision default and saves nothing, [Q8_0] is the
+ * conservative half-precision step, and [PQ2_0M] is Prism's 2-bit codec, the smallest, aimed at
+ * 8 GB devices. The native side falls back to the CPU default if a type is not accepted, so no
+ * choice can fail a session.
+ */
+enum class KvCacheMode { F16, Q8_0, PQ2_0M }
+
+/**
  * The user-tunable runtime knobs (`docs/06-ux-flows.md` §4). These are global defaults applied when a
  * model is loaded, not per-chat state.
  *
@@ -42,6 +53,13 @@ data class RuntimeSettings(
      * is a cap the load clamps to the model itself.
      */
     val gpuLayers: Int? = null,
+    /**
+     * KV-cache precision (`docs/08-improvement-plan.md` §5.3 D5). [KvCacheMode.F16] leaves the
+     * engine's full-precision default untouched, so a device is only ever squeezed onto a quantized
+     * cache when the user asks for it. A narrower cache fits a much longer context in the same
+     * memory, at some quality cost.
+     */
+    val kvCache: KvCacheMode = KvCacheMode.F16,
 ) {
     /**
      * The `n_gpu_layers` value to request for this preference on [profile]

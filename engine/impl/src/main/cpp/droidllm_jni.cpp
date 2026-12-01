@@ -569,10 +569,13 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM * /*vm*/, void * /*reserved*/) {
 // [descriptors] is parallel to [paths]: a non-negative entry is the open device file of a
 // content-URI pick, which is read from directly because the app's uid cannot open such a file by
 // path (docs/00-architecture.md §3). Only single-file models are loaded this way.
+// [kv_type_k]/[kv_type_v] are ggml_type ids for the KV cache, or 0 to keep the default (F16)
+// (docs/08-improvement-plan.md §5.3 D5). A quantized V cache requires flash attention, which
+// llama_context_default_params() leaves on AUTO, so it enables itself.
 JNIEXPORT jlong JNICALL
 Java_com_droidllm_engine_impl_NativeBridge_loadModel(
     JNIEnv * env, jclass, jobjectArray paths, jintArray descriptors, jint context_length,
-    jint n_threads, jint n_threads_batch, jint n_gpu_layers) {
+    jint n_threads, jint n_threads_batch, jint n_gpu_layers, jint kv_type_k, jint kv_type_v) {
     if (paths == nullptr || env->GetArrayLength(paths) == 0) {
         set_last_error("no model files given");
         return kLoadFailed;
@@ -694,6 +697,14 @@ Java_com_droidllm_engine_impl_NativeBridge_loadModel(
                                                      : static_cast<int32_t>(std::thread::hardware_concurrency());
     ctx_params.abort_callback      = abort_callback;
     ctx_params.abort_callback_data = session;
+    // KV-cache quantization (docs/08-improvement-plan.md §5.3 D5): a positive id is the ggml_type
+    // requested for the K/V cache, while 0 leaves the default (F16) untouched.
+    if (kv_type_k > 0) {
+        ctx_params.type_k = static_cast<ggml_type>(kv_type_k);
+    }
+    if (kv_type_v > 0) {
+        ctx_params.type_v = static_cast<ggml_type>(kv_type_v);
+    }
 
     session->n_threads = ctx_params.n_threads;
     session->ctx = llama_init_from_model(model, ctx_params);
@@ -705,9 +716,10 @@ Java_com_droidllm_engine_impl_NativeBridge_loadModel(
         return kLoadFailed;
     }
 
-    LOGI("model loaded: ctx=%d threads=%d batch=%d ubatch=%d gpu_layers=%d",
+    LOGI("model loaded: ctx=%d threads=%d batch=%d ubatch=%d gpu_layers=%d kv_type_k=%d kv_type_v=%d",
          n_ctx, ctx_params.n_threads, ctx_params.n_threads_batch,
-         static_cast<int>(ctx_params.n_ubatch), gpu_layers);
+         static_cast<int>(ctx_params.n_ubatch), gpu_layers,
+         static_cast<int>(ctx_params.type_k), static_cast<int>(ctx_params.type_v));
     return reinterpret_cast<jlong>(session);
 }
 

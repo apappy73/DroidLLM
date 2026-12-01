@@ -12,6 +12,10 @@ package com.droidllm.engine.api
  * @param imageMaxTokens vision-only cap on image tokens; `null` uses the engine default so a
  *   small-context model is not truncated by image tokens (§3). mtmd fixes this budget when the
  *   projector is initialised, so it is a load-time parameter rather than a sampling one.
+ * @param kvTypeK element type of the key cache, or `null` for the engine's default (F16)
+ *   (`docs/08-improvement-plan.md` §4.3 D5). A quantized cache roughly halves KV memory and so
+ *   doubles usable context, at some quality cost.
+ * @param kvTypeV element type of the value cache; same meaning as [kvTypeK].
  */
 data class LoadParams(
     val contextLength: Int,
@@ -19,7 +23,20 @@ data class LoadParams(
     val nGpuLayers: Int? = null,
     val offloadProjector: Boolean = true,
     val imageMaxTokens: Int? = null,
+    val kvTypeK: KvCacheType? = null,
+    val kvTypeV: KvCacheType? = null,
 )
+
+/**
+ * KV-cache element types the runtime can request (`docs/08-improvement-plan.md` §4.3 D5). The set is
+ * the fork's allowed cache types; [F16] is the default and [PQ2_0M] is Prism's 2-bit codec, the
+ * smallest, with [Q8_0] as the conservative fallback.
+ */
+enum class KvCacheType {
+    F16,
+    Q8_0,
+    PQ2_0M,
+}
 
 /**
  * Sampling parameters (`docs/04-engine-api.md` §3). Defaults are conservative, instruct-model-safe

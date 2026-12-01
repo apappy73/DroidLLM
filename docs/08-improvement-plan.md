@@ -37,7 +37,7 @@ Every native item assumes the pinned PrismML build
 | D | D2 Wire `enableThinking` | native | no | Not started |
 | D | D3 Emit `UnsupportedQuantization` | native | no | Not started |
 | D | D4 Calibrate memory estimate + "Try anyway" | Kotlin | partial | Not started |
-| D | D5 KV-cache quantization | native | no | Not started |
+| D | D5 KV-cache quantization | native | no | Done |
 | E | E1 User-message edit / copy (user feedback) | Compose | no | Done |
 
 **Rules of engagement**
@@ -351,15 +351,29 @@ Every native item assumes the pinned PrismML build
 
 ### D5. KV-cache quantization (`pq2_0m`)
 
+**Status: Done.** Landed the KV-cache preset end to end. `KvCacheType { F16, Q8_0, PQ2_0M }` was added
+to [EngineParams.kt](../engine/api/src/main/kotlin/com/droidllm/engine/api/EngineParams.kt) and threaded
+through the JNI (a positive id sets `ctx_params.type_k` / `type_v`, `0` leaves the F16 default). The
+domain exposes `KvCacheMode { F16, Q8_0, PQ2_0M }` in
+[RuntimeSettings.kt](../core/model/src/main/kotlin/com/droidllm/core/model/RuntimeSettings.kt), persisted
+in the runtime-settings row (`MIGRATION_8_9`) and surfaced as a **Save memory** card in the runtime
+screen; [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt)
+maps the preset onto `LoadParams.kvTypeK` / `kvTypeV`. F16 (default) leaves the engine untouched.
+
 - **Approach:** add `kvTypeK` / `kvTypeV` to `LoadParams` → context `type_k` / `type_v`. Default the
   "Save memory" preset to the fork's **`pq2_0m`** 2-bit KV type (new at `prism-b12220-41c86f7`;
   `-ctk pq2_0m -ctv pq2_0m`, 22–44% smaller than `q4_0`), with `Q8_0` as a conservative fallback.
   Roughly doubles usable context on 8 GB devices.
 - **Touches:** [EngineParams.kt](../engine/api/src/main/kotlin/com/droidllm/engine/api/EngineParams.kt),
-  JNI context params, Runtime settings.
-- **Caveats:** `pq2_0m` is Prism-only and its **CPU** support must be confirmed (release notes state only
-  that Metal reports it unsupported); if the CPU path is absent, fall back to `Q8_0`. Land after A1 so
-  prefix-reuse and KV-quant are tuned together.
+  [NativeBridge.kt](../engine/impl/src/main/kotlin/com/droidllm/engine/impl/NativeBridge.kt),
+  `droidllm_jni.cpp`, [RuntimeSettings.kt](../core/model/src/main/kotlin/com/droidllm/core/model/RuntimeSettings.kt),
+  [RuntimeScreens.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/RuntimeScreens.kt).
+- **CPU support confirmed:** the device spike (`AccelerationDeviceTest`, REA-NX9, Android 15) loaded the
+  same model with `kv_type_k=1/8/145` (F16 / Q8_0 / PQ2_0M) on the CPU path and generated 34 tokens on
+  each leg — so `pq2_0m` runs on the CPU, and the fallback to `Q8_0` is not needed.
+- **Caveats:** `pq2_0m` is Prism-only and needs flash attention for a quantized V cache; the JNI keeps
+  `LLAMA_FLASH_ATTN_TYPE_AUTO`, which auto-enables it. A quantized cache trades a little quality for a
+  lot more context, hence the preset is opt-in and defaults to F16.
 
 ---
 

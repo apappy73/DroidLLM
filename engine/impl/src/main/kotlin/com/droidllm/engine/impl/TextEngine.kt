@@ -78,6 +78,8 @@ class TextEngine internal constructor(
                     nThreads = params.nThreads ?: 0,
                     nThreadsBatch = params.nThreads ?: 0,
                     nGpuLayers = params.nGpuLayers ?: 0,
+                    kvTypeK = params.kvTypeK.nativeCode(),
+                    kvTypeV = params.kvTypeV.nativeCode(),
                 )
             }
         } catch (failure: Throwable) {

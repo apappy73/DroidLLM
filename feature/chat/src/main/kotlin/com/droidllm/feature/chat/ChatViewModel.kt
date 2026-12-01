@@ -12,6 +12,7 @@ import com.droidllm.core.model.DeviceProfile
 import com.droidllm.core.model.EnginePlan
 import com.droidllm.core.model.FileRole
 import com.droidllm.core.model.GgufInfo
+import com.droidllm.core.model.KvCacheMode
 import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.MessageRole
 import com.droidllm.core.model.ModelRouter
@@ -28,6 +29,7 @@ import com.droidllm.engine.api.EngineError
 import com.droidllm.engine.api.EngineException
 import com.droidllm.engine.api.GenerateEvent
 import com.droidllm.engine.api.InferenceEngine
+import com.droidllm.engine.api.KvCacheType
 import com.droidllm.engine.api.LoadParams
 import com.droidllm.engine.api.LoadedModel
 import com.droidllm.engine.api.Prompt
@@ -57,6 +59,17 @@ private const val TITLE_MAX_LENGTH = 40
 
 /** Decode threads a warmed-up or power-strapped device is held to until it recovers (`§4.3 C3`). */
 private const val THROTTLED_DECODE_THREADS = 4
+
+/**
+ * Maps the domain KV-cache preset (`core/model`) onto the engine's cache type
+ * (`docs/08-improvement-plan.md` §5.3 D5); the two enums are kept separate so the domain does not
+ * depend on the engine module.
+ */
+private fun KvCacheMode.toEngineKvType(): KvCacheType = when (this) {
+    KvCacheMode.F16 -> KvCacheType.F16
+    KvCacheMode.Q8_0 -> KvCacheType.Q8_0
+    KvCacheMode.PQ2_0M -> KvCacheType.PQ2_0M
+}
 
 /**
  * Drives one chat (`docs/06-ux-flows.md` §4): pick a library model, route it, load it on the right
@@ -247,6 +260,9 @@ class ChatViewModel(
                         nThreads = effectiveThreads,
                         nGpuLayers = runtime.gpuLayerCount(profile),
                         imageMaxTokens = _state.value.imageMaxTokens,
+                        // The KV-cache preset (§5.3 D5); F16 leaves the engine default untouched.
+                        kvTypeK = runtime.kvCache.toEngineKvType(),
+                        kvTypeV = runtime.kvCache.toEngineKvType(),
                     ),
                 )
                 loadedModel = loaded

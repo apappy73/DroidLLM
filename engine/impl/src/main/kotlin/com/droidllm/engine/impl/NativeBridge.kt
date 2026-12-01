@@ -1,5 +1,7 @@
 package com.droidllm.engine.impl
 
+import com.droidllm.engine.api.KvCacheType
+
 // Result codes returned by NativeBridge.generate / generateMultimodal; mirrored from
 // droidllm_jni.cpp. Anything < 0 is a failure.
 internal const val RESULT_END_OF_TEXT = 0
@@ -29,6 +31,21 @@ internal const val PROJECTOR_NOT_FOUND = -1
 internal const val PROJECTOR_FAILED = -2
 
 /**
+ * The `ggml_type` id the fork expects in `llama_context_params.type_k`/`type_v`, or `0` to leave the
+ * engine's default (F16) in place.
+ *
+ * The ids mirror the `ggml_type` enum in the pinned fork's `ggml.h` (`docs/08-improvement-plan.md`
+ * §5.3 D5): `[Q8_0]` is upstream's 8-bit cache, `[PQ2_0M]` is Prism's 2-bit min/max codec and is
+ * KV-cache-only. `0` is not a valid cache type (it is F32 in ggml), so the native side treats it as
+ * "unset" rather than as a request (`GGML_TYPE_F32`).
+ */
+internal fun KvCacheType?.nativeCode(): Int = when (this) {
+    null, KvCacheType.F16 -> 0
+    KvCacheType.Q8_0 -> 8      // GGML_TYPE_Q8_0
+    KvCacheType.PQ2_0M -> 145  // GGML_TYPE_PQ2_0M, Prism min/max Q2_0 (KV-only)
+}
+
+/**
  * The JNI surface over the PrismML llama.cpp fork (`droidllm_jni.cpp`) that the engines drive.
  *
  * It is a separate interface purely so the engine can be unit-tested on the JVM: [NativeBridge] is
@@ -51,6 +68,8 @@ internal interface NativeEngine {
      *
      * [nThreads]/[nThreadsBatch]/[nGpuLayers] of `0` (or less) ask the native side for its own
      * defaults.
+     *
+     * [kvTypeK]/[kvTypeV] are native codes ([nativeCode]); `0` leaves the engine default (F16).
      */
     fun loadModel(
         paths: Array<String>,
@@ -59,6 +78,8 @@ internal interface NativeEngine {
         nThreads: Int,
         nThreadsBatch: Int,
         nGpuLayers: Int,
+        kvTypeK: Int,
+        kvTypeV: Int,
     ): Long
 
     /**
@@ -170,6 +191,8 @@ internal object NativeBridge : NativeEngine {
         nThreads: Int,
         nThreadsBatch: Int,
         nGpuLayers: Int,
+        kvTypeK: Int,
+        kvTypeV: Int,
     ): Long
 
     external override fun loadProjector(
