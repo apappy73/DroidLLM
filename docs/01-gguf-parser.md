@@ -109,7 +109,7 @@ For each `tensor_info` entry, record the ggml **type id** and accumulate a histo
 Derived:
 
 - `prismFormats = quantizationTypes ∩ {PQ2_0, PTQ1_0} ≠ ∅` — **informational/compatibility only**, not
-  a routing input (the shipped build is the fork; see [../PRJ-DEFINITION.md §3.2](../PRJ-DEFINITION.md)).
+  a routing input (the shipped build is the fork; see [PRJ-DEFINITION.md §3.2](./PRJ-DEFINITION.md)).
 - **Unknown type id** ⇒ do not fail the whole parse; record it and let the router warn. This is the
   forward-compatible path for new quants.
 - **New low-bit types** land in newer fork pins (`pq1_0` weight type; `pq2_0m` 2-bit KV-cache type). The

@@ -3,7 +3,7 @@
 **Status:** draft for review · **Module:** `:core:model`, backed by `:core:gguf`
 
 The router turns a validated `LocalModel` into an `EnginePlan`. With the single-build decision
-([00-architecture.md §5](./00-architecture.md), [../PRJ-DEFINITION.md §3.2](../PRJ-DEFINITION.md)),
+([00-architecture.md §5](./00-architecture.md), [PRJ-DEFINITION.md §3.2](./PRJ-DEFINITION.md)),
 its job is limited to **vision vs. text + capability gating + pairing validation + memory
 feasibility**. It does not choose between quantization backends.
 

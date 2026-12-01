@@ -1,6 +1,6 @@
 # 00 — Architecture
 
-**Status:** draft for review · **Depends on:** [../PRJ-DEFINITION.md](../PRJ-DEFINITION.md)
+**Status:** draft for review · **Depends on:** [PRJ-DEFINITION.md](./PRJ-DEFINITION.md)
 
 This document defines the module structure, layering, the Kotlin↔JNI boundary, and the runtime
 lifecycle. It is normative for implementation. Related docs:

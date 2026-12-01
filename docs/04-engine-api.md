@@ -103,7 +103,7 @@ as RGBA bytes — no native image decoding.
 data class LoadParams(
     val contextLength: Int,           // default from model, capped by device
     val nThreads: Int? = null,        // default: performance-ish cores
-    val nGpuLayers: Int? = null,      // -1/“auto”; see backend notes
+    val nGpuLayers: Int? = null,      // -1 = all layers; see backend notes
     val offloadProjector: Boolean = true,
     val imageMaxTokens: Int? = null    // vision only; default if null (mtmd fixes it at init)
 )

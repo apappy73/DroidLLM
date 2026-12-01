@@ -37,10 +37,6 @@ class LocalModelRepository(
     fun observeAll(): Flow<List<LocalModel>> =
         modelDao.observeAll().map { rows -> rows.map { it.toDomain() } }
 
-    /** One model by id, or `null` once it is gone. */
-    fun observeById(id: Long): Flow<LocalModel?> =
-        modelDao.observeById(id).map { it?.toDomain() }
-
     suspend fun findById(id: Long): LocalModel? = modelDao.findById(id)?.toDomain()
 
     suspend fun findByState(state: ModelState): List<LocalModel> =

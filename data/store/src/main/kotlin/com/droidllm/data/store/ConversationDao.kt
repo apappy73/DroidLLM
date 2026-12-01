@@ -18,9 +18,6 @@ interface ConversationDao {
     @Query("SELECT * FROM conversations WHERE id = :id")
     suspend fun findConversation(id: Long): ConversationEntity?
 
-    @Query("SELECT * FROM conversations ORDER BY updatedAt DESC")
-    suspend fun findConversations(): List<ConversationEntity>
-
     @Insert
     suspend fun insertConversation(conversation: ConversationEntity): Long
 

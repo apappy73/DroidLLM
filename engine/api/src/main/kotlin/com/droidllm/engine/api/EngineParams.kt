@@ -6,7 +6,7 @@ package com.droidllm.engine.api
  * @param contextLength context window to allocate; the caller defaults it from the plan and caps it
  *   by what the device can afford.
  * @param nThreads worker threads, or `null` to let the engine pick a performance-ish core count.
- * @param nGpuLayers layers to offload to the GPU, `-1` for "auto", or `null` for the default.
+ * @param nGpuLayers layers to offload to the GPU, `-1` for "all layers", or `null` for the default.
  * @param offloadProjector keep the vision projector on the GPU where available (`--no-mmproj-offload`
  *   equivalent when `false`, §8).
  * @param imageMaxTokens vision-only cap on image tokens; `null` uses the engine default so a

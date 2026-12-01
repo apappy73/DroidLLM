@@ -126,7 +126,7 @@ RSS. (Measured from the debug build; the earlier "~29 MB" figure counted *unstri
 models ([08-improvement-plan.md §2 A3](./08-improvement-plan.md)). Vulkan is the **Tier 2** backend
 and, per the S-A3 capability finding, the **only** backend that accelerates the fork's `PQ2_0` /
 `PTQ1_0` weights — the Adreno OpenCL path (Tier 1) handles `Q1_0` only and the Hexagon NPU (Tier 3)
-has no low-bit Prism types, so those tiers are not built yet.
+has no low-bit Prism types, so neither tier is built.
 
 What this needs beyond the fork sources:
 
@@ -170,7 +170,7 @@ dropped to `0`, and a *failed* offloaded load is retried on the CPU. The vision 
 CPU unless the caller asks for its offload *and* a GPU backend is registered (`loadProjector`'s
 `offload_to_gpu`).
 
-Open items: the Adreno OpenCL (Tier 1) and Hexagon NPU (Tier 3) backends are not built. OpenCL was
+Open items: the Hexagon NPU (Tier 3) backend is not built. The Adreno OpenCL (Tier 1) path was
 evaluated and dropped: `/vendor/lib64/libOpenCL.so` exists and is listed in
 `/vendor/etc/public.libraries.txt`, but the app's linker namespace neither searches `/vendor/lib64`
 nor permits that path, so the driver is unreachable from an unprivileged app.

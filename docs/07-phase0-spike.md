@@ -1,7 +1,7 @@
 # 07 — Phase 0 Spike Plan
 
 **Status:** draft for review · **Blocks:** [01-gguf-parser.md](./01-gguf-parser.md) fixtures, engine
-routing design ([02-router.md](./02-router.md)) · **Part of:** [../PRJ-DEFINITION.md §6](../PRJ-DEFINITION.md)
+routing design ([02-router.md](./02-router.md)) · **Part of:** [PRJ-DEFINITION.md §6](./PRJ-DEFINITION.md)
 
 ## 0. Why this comes first
 
@@ -164,7 +164,7 @@ small Bonsai model*; below it, Prism text is a NO-GO for v1. **Measured** on the
 ## 9. Abort / re-plan triggers
 
 - Fork fails to cross-compile without deep changes ⇒ re-evaluate the single-build strategy
-  ([../PRJ-DEFINITION.md §3.2](../PRJ-DEFINITION.md)) before continuing.
+  ([PRJ-DEFINITION.md §3.2](./PRJ-DEFINITION.md)) before continuing.
 - Prism decode unusable on the midrange device ⇒ defer Prism to v2; ship upstream text+vision first.
 - Vision projector RSS breaks the 8 GB budget ⇒ narrow the allowlist or defer vision.
 - mtmd API diverges from the design's assumptions ⇒ revisit [04-engine-api.md](./04-engine-api.md).

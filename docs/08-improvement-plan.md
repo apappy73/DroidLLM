@@ -3,7 +3,7 @@
 **Status:** draft for review · **Related:** [04-engine-api.md](./04-engine-api.md) (engine surface),
 [05-native-build.md](./05-native-build.md) (native flags), [06-ux-flows.md](./06-ux-flows.md) (flows),
 [07-phase0-spike.md](./07-phase0-spike.md) (the PrismML fork facts this plan builds on) ·
-**Part of:** [../PRJ-DEFINITION.md](../PRJ-DEFINITION.md)
+**Part of:** [PRJ-DEFINITION.md](./PRJ-DEFINITION.md)
 
 ## 0. Why this doc exists
 

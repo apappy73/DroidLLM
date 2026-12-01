@@ -17,10 +17,6 @@ interface ModelDao {
 
     @Transaction
     @Query("SELECT * FROM models WHERE id = :id")
-    fun observeById(id: Long): Flow<ModelWithFiles?>
-
-    @Transaction
-    @Query("SELECT * FROM models WHERE id = :id")
     suspend fun findById(id: Long): ModelWithFiles?
 
     @Transaction
