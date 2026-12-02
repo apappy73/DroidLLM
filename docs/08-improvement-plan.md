@@ -50,9 +50,10 @@ Every native item assumes the pinned PrismML build
 - Pure-Kotlin items (A2, A4, B5, B8, E1) can proceed in parallel with the spikes.
 - **Schema changes stay additive:** each item that needs a column adds a **nullable** one in its own
   migration and never rewrites a row. So far: `MIGRATION_4_5` / `MIGRATION_5_6` (A3),
-  `MIGRATION_6_7` (`app_settings.wifiOnly`, B9), `MIGRATION_7_8` (`app_settings.readAloud`, C1) and
-  `MIGRATION_8_9` (`runtime_settings.kvCache`, D5). B9's resume-on-launch needs *no* schema change
-  (see §3.3).
+  `MIGRATION_6_7` (`app_settings.wifiOnly`, B9), `MIGRATION_7_8` (`app_settings.readAloud`, C1),
+  `MIGRATION_8_9` (`runtime_settings.kvCache`, D5) and `MIGRATION_9_10`
+  (`app_settings.licenseAccepted`, the splash licensing gate). B9's resume-on-launch needs *no* schema
+  change (see §3.3).
 
 ---
 

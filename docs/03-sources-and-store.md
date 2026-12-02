@@ -158,6 +158,7 @@ id (PK, always 1)
 hfToken       (nullable)
 wifiOnly      (nullable, "off" when null)
 readAloud     (nullable, "off" when null)
+licenseAccepted (nullable, "not accepted" when null)
 ```
 
 Notes:
@@ -175,15 +176,17 @@ Notes:
   drawer can list chats most-recently-active first. The shared `MessageRole` enum
   (`:core:model`) is stored by name. `ChatHistoryRepository` wraps the DAO and owns these
   bookkeeping rules, mirroring `LocalModelRepository`.
-- **Schema versions**: the database is at **v9**. `MIGRATION_1_2` adds `conversations` and
+- **Schema versions**: the database is at **v10**. `MIGRATION_1_2` adds `conversations` and
   `conversation_messages`; `MIGRATION_2_3` adds the single-row `runtime_settings`;
   `MIGRATION_3_4` adds the single-row `app_settings` — all three create empty schema. Every later
   migration adds a **nullable** column and never rewrites a row, so an upgrade never changes behaviour:
   `MIGRATION_4_5` adds `runtime_settings.acceleration` + `gpuLayers` (engine-default when null, A3),
   `MIGRATION_5_6` adds `runtime_settings.experimentalVulkan` ("off" when null, A3),
   `MIGRATION_6_7` adds `app_settings.wifiOnly` ("off" when null, B9),
-  `MIGRATION_7_8` adds `app_settings.readAloud` ("off" when null, C1), and
-  `MIGRATION_8_9` adds `runtime_settings.kvCache` (full-precision F16 when null, D5).
+  `MIGRATION_7_8` adds `app_settings.readAloud` ("off" when null, C1),
+  `MIGRATION_8_9` adds `runtime_settings.kvCache` (full-precision F16 when null, D5), and
+  `MIGRATION_9_10` adds `app_settings.licenseAccepted` ("not accepted" when null, so the splash
+  licensing gate asks once on upgrade).
 - **Runtime settings** holds one row (`id = 1`, `@Upsert`): the load-time knobs the runtime screen
   edits (`docs/06-ux-flows.md` §4). A `null` column means "engine default", so an empty table reads
   back as `RuntimeSettings()`; `RuntimeSettingsRepository` applies that fallback.
@@ -194,11 +197,15 @@ Notes:
   `AppContainer` mirrors the stored value into a `@Volatile` field so a saved token applies to the
   next request without rebuilding the source. A caller that has to decide *before* the flow emits —
   the Wi-Fi gate, evaluated at startup — reads the row once through
-  `AppSettingsRepository.current()`.
+  `AppSettingsRepository.current()`. The splash licensing gate is read the same way: `MainActivity`
+  calls `current()` once at start-up for `licenseAccepted` (`docs/06-ux-flows.md` §1).
 
 ## 8. Licensing / attribution
 
 - Store and display the model license; block download of license-gated repos until accepted.
+- Gate the app itself behind the hubs' terms: with the `LICENSE_GATE` build flag on, the splash asks
+  the user to accept the **Hugging Face** and **ModelScope** terms before **Get started** unlocks,
+  recorded once in `app_settings.licenseAccepted` (`docs/06-ux-flows.md` §1).
 - Keep an attribution view (repo, author, license) reachable from the model detail screen.
 
 ## 9. State machine

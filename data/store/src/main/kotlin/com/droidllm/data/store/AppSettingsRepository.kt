@@ -25,7 +25,17 @@ class AppSettingsRepository(private val db: DroidLlmDatabase) {
 }
 
 private fun AppSettingsEntity.toDomain() =
-    AppSettings(hfToken = hfToken, wifiOnly = wifiOnly ?: false, readAloud = readAloud ?: false)
+    AppSettings(
+        hfToken = hfToken,
+        wifiOnly = wifiOnly ?: false,
+        readAloud = readAloud ?: false,
+        licenseAccepted = licenseAccepted ?: false,
+    )
 
 private fun AppSettings.toEntity() =
-    AppSettingsEntity(hfToken = hfToken, wifiOnly = wifiOnly, readAloud = readAloud)
+    AppSettingsEntity(
+        hfToken = hfToken,
+        wifiOnly = wifiOnly,
+        readAloud = readAloud,
+        licenseAccepted = licenseAccepted,
+    )

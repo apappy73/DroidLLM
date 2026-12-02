@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -31,6 +34,7 @@ import com.droidllm.feature.library.ModelRepositoryRoute
 import com.droidllm.feature.library.SettingsRoute
 import com.droidllm.feature.library.StorageManagerRoute
 import com.droidllm.feature.library.rememberLibraryViewModel
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -52,13 +56,35 @@ class MainActivity : ComponentActivity() {
                     // stays up until the user taps "Get started", then fades away. `rememberSaveable`
                     // keeps it dismissed across a rotation.
                     var showSplash by rememberSaveable { mutableStateOf(true) }
+                    val scope = rememberCoroutineScope()
+                    // `null` until the stored acceptance has been read; treated as "accepted" so a
+                    // returning user never sees the gate flash, and a first run only needs the few
+                    // milliseconds the read takes before it is enforced. `LICENSE_GATE` off disables
+                    // the gate regardless.
+                    var licenseAccepted by remember { mutableStateOf<Boolean?>(null) }
+                    LaunchedEffect(Unit) {
+                        licenseAccepted = container.appSettings.current().licenseAccepted
+                    }
                     Box(Modifier.fillMaxSize()) {
                         DroidLlmNav(container)
                         AnimatedVisibility(
                             visible = showSplash,
                             exit = fadeOut(animationSpec = tween(durationMillis = 420)),
                         ) {
-                            SplashScreen(onGetStarted = { showSplash = false })
+                            SplashScreen(
+                                requireAcceptance = BuildConfig.LICENSE_GATE && licenseAccepted == false,
+                                onGetStarted = {
+                                    if (BuildConfig.LICENSE_GATE && licenseAccepted != true) {
+                                        scope.launch {
+                                            container.appSettings.save(
+                                                container.appSettings.current()
+                                                    .copy(licenseAccepted = true),
+                                            )
+                                        }
+                                    }
+                                    showSplash = false
+                                },
+                            )
                         }
                     }
                 }

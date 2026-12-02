@@ -25,10 +25,16 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
+
+        // Splash licensing gate: when true, the splash asks the user to accept the Hugging Face and
+        // ModelScope licensing terms before "Get started" unlocks. Flip to false to ship without the
+        // gate; the acceptance it writes is simply not consulted.
+        buildConfigField("boolean", "LICENSE_GATE", "true")
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {

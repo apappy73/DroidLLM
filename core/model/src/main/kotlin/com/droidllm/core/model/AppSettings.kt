@@ -23,4 +23,10 @@ data class AppSettings(
      * intrusive, and the user opts in.
      */
     val readAloud: Boolean = false,
+    /**
+     * When `true`, the user has accepted the Hugging Face and ModelScope licensing terms that the
+     * splash gate presents. Persisted because the splash is shown on every launch, so the gate
+     * must ask only once.
+     */
+    val licenseAccepted: Boolean = false,
 )

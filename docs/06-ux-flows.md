@@ -11,7 +11,7 @@ and projectors is either automatic or surfaced as plain-language guidance.
 
 | Screen | Purpose |
 |---|---|
-| **Splash** | Designer mark, wordmark and tagline, with a **Get started** button pinned to the bottom; stays until tapped |
+| **Splash** | Designer mark, wordmark and tagline, with a **Get started** button pinned to the bottom; stays until tapped. With the licensing gate on, a checkbox accepting the Hugging Face and ModelScope terms must be ticked first |
 | **Model Repository** | Search HF & ModelScope, filter local/remote models, import files, load or remove models |
 | **Storage Manager** | Actual model/database/cache usage, model removal, RAM release, database vacuum |
 | **Model detail** | Size, quant, architecture, vision badge, **estimated RAM**, download/import action |
@@ -30,6 +30,14 @@ over the already-built navigation graph. It shows the designer's transparent mar
 (`res/drawable-nodpi/splash_logo.png`), the wordmark and the tagline, and a **Get started** button
 above the navigation bar. There is no timer: the splash stays up until the user taps the button, then
 fades into the app (`MainActivity`, dismissal kept in `rememberSaveable` across a rotation).
+
+With the **licensing gate** on (the `LICENSE_GATE` build flag in `:app/build.gradle.kts`), a checkbox
+row sits above the button and **Get started** stays disabled until it is ticked; the sentence links
+the hub names to the [Hugging Face](https://huggingface.co/terms-of-service) and
+[ModelScope](https://modelscope.ai/protocol/Terms-and-Condition) terms. The acceptance is written to
+`AppSettings.licenseAccepted` so the gate asks once — the splash is shown on every launch, and a
+returning user sees the button with no checkbox. With the flag off the row is absent and the button
+behaves as before.
 
 The Android 12+ **system** splash is suppressed so the Compose splash is the only launch screen:
 `Theme.DroidLlm` sets `windowSplashScreenBackground` to the same navy, points
