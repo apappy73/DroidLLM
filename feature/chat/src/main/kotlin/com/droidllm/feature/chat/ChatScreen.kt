@@ -154,6 +154,7 @@ fun ChatRoute(
         onSystemPromptChange = viewModel::onSystemPromptChange,
         onInputChange = viewModel::onInputChange,
         onAttachImages = viewModel::onAttachImages,
+        onAttachDocument = viewModel::onAttachDocument,
         onRemoveAttachment = viewModel::onRemoveAttachment,
         onSamplerChange = viewModel::onSamplerChange,
         onSend = viewModel::send,
@@ -171,6 +172,7 @@ fun ChatRoute(
         onSpeakMessage = viewModel::speakMessage,
         onStopSpeaking = viewModel::stopSpeaking,
         onDismissError = viewModel::clearError,
+        onDismissAttachAlert = viewModel::dismissAttachAlert,
         onTryAnyway = viewModel::loadAnyway,
     )
 }
@@ -189,6 +191,8 @@ fun ChatScreen(
     onSystemPromptChange: (String) -> Unit,
     onInputChange: (String) -> Unit,
     onAttachImages: (List<Uri>) -> Unit,
+    /** Adds a picked text document to the message, size-checked against the context. */
+    onAttachDocument: (Uri) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSamplerChange: (SamplerSettings) -> Unit,
     onSend: () -> Unit,
@@ -207,6 +211,8 @@ fun ChatScreen(
     onSpeakMessage: (Int) -> Unit,
     onStopSpeaking: () -> Unit,
     onDismissError: () -> Unit,
+    /** Dismisses the popup explaining why a picked document was refused. */
+    onDismissAttachAlert: () -> Unit,
     /** Retries the load past the router's memory gate (`docs/08-improvement-plan.md` §5 D4). */
     onTryAnyway: () -> Unit,
 ) {
@@ -226,6 +232,10 @@ fun ChatScreen(
     val capturePhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture(),
     ) { saved -> pendingCapture?.takeIf { saved }?.let { onAttachImages(listOf(it)) } }
+    // A text file the user may fold into their message; the ViewModel sizes it against the context.
+    val pickDocument = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> uri?.let(onAttachDocument) }
     // One source of truth for the drawer: the ViewModel asks for it open or closed.
     LaunchedEffect(state.historyOpen) {
         if (state.historyOpen) drawerState.open() else drawerState.close()
@@ -368,6 +378,7 @@ fun ChatScreen(
                     onPasteClick = {
                         clipboardImageUri(context)?.let { onAttachImages(listOf(it)) }
                     },
+                    onPickDocument = { pickDocument.launch(arrayOf("text/*")) },
                     onSend = onSend,
                     onStop = onStop,
                 )
@@ -381,6 +392,16 @@ fun ChatScreen(
             supportsThinking = state.supportsThinking,
             onChange = onSamplerChange,
             onDismiss = { showSampling = false },
+        )
+    }
+    state.attachAlert?.let { message ->
+        AlertDialog(
+            onDismissRequest = onDismissAttachAlert,
+            confirmButton = {
+                TextButton(onClick = onDismissAttachAlert) { Text("OK") }
+            },
+            title = { Text("Can't add this file") },
+            text = { Text(message) },
         )
     }
     if (showResponseStyle) {
@@ -1229,6 +1250,8 @@ private fun Composer(
     onPickImage: () -> Unit,
     onCameraClick: () -> Unit,
     onPasteClick: () -> Unit,
+    /** Opens the file picker for a text document. */
+    onPickDocument: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -1269,14 +1292,28 @@ private fun Composer(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                // One attach entry: a text document is always offered, the photo options only on a
+                // model that can actually read images.
                 Box {
-                    IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(42.dp)) {
-                        Text("+", style = MaterialTheme.typography.headlineSmall)
+                    IconButton(
+                        onClick = { attachMenu = true },
+                        enabled = state.loaded,
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Text("▧", style = MaterialTheme.typography.titleLarge)
                     }
                     DropdownMenu(
                         expanded = attachMenu,
                         onDismissRequest = { attachMenu = false },
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Add a document") },
+                            enabled = state.loaded,
+                            onClick = {
+                                attachMenu = false
+                                onPickDocument()
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("Choose a photo") },
                             enabled = state.isVisionModel && state.loaded,
@@ -1314,13 +1351,6 @@ private fun Composer(
                     textStyle = MaterialTheme.typography.bodyLarge,
                     shape = RoundedCornerShape(16.dp),
                 )
-                IconButton(
-                    onClick = onPickImage,
-                    enabled = state.isVisionModel && state.loaded,
-                    modifier = Modifier.size(42.dp),
-                ) {
-                    Text("▧", style = MaterialTheme.typography.titleLarge)
-                }
                 if (dictation != null) {
                     IconButton(
                         onClick = { runCatching { dictate.launch(dictation) } },

@@ -61,6 +61,10 @@ private const val TITLE_MAX_LENGTH = 40
 /** Decode threads a warmed-up or power-strapped device is held to until it recovers (`§4.3 C3`). */
 private const val THROTTLED_DECODE_THREADS = 4
 
+/** Share of the context a document may take in a fresh chat, and once context has been used. */
+private const val FRESH_CONTEXT_FRACTION = 0.65
+private const val ONGOING_CONTEXT_FRACTION = 0.50
+
 /**
  * Maps the domain KV-cache preset (`core/model`) onto the engine's cache type
  * (`docs/08-improvement-plan.md` §5.3 D5); the two enums are kept separate so the domain does not
@@ -398,6 +402,65 @@ class ChatViewModel(
 
     fun onRemoveAttachment(index: Int) =
         _state.update { it.copy(attachments = it.attachments.filterIndexed { i, _ -> i != index }) }
+
+    /**
+     * Adds a picked text file to the message being written, provided it fits the context. A fresh
+     * chat may spend [FRESH_CONTEXT_FRACTION] of the window on a document; once context has already
+     * been used, [ONGOING_CONTEXT_FRACTION] is the cap so the reply still fits. A file larger than
+     * the whole context, or over the cap, is refused with a popup rather than truncated silently.
+     */
+    fun onAttachDocument(uri: Uri) {
+        viewModelScope.launch {
+            val snapshot = _state.value
+            val contextLength = snapshot.contextLength
+            if (contextLength <= 0) {
+                _state.update { it.copy(attachAlert = "Load a model before adding a document.") }
+                return@launch
+            }
+            val name = DocumentPreparer.displayName(resolver, uri) ?: "Document"
+            // Read no further than the whole context: anything longer can never be accepted.
+            val read = runCatching {
+                DocumentPreparer.readText(resolver, uri, DocumentPreparer.charsForTokens(contextLength))
+            }.getOrElse {
+                _state.update { it.copy(attachAlert = "\"$name\" couldn't be read.") }
+                return@launch
+            }
+            val (text, truncated) = read
+            val fileTokens = DocumentPreparer.estimateTokens(text)
+            if (truncated || fileTokens > contextLength) {
+                _state.update {
+                    it.copy(
+                        attachAlert = "\"$name\" is larger than the model's $contextLength-token " +
+                            "context, so it can't be added. Try a smaller file.",
+                    )
+                }
+                return@launch
+            }
+            val fresh = snapshot.contextUsed == 0
+            val fraction = if (fresh) FRESH_CONTEXT_FRACTION else ONGOING_CONTEXT_FRACTION
+            val budget = (contextLength * fraction).toInt()
+            if (fileTokens > budget) {
+                val percent = (fraction * 100).toInt()
+                _state.update {
+                    it.copy(
+                        attachAlert = "\"$name\" needs about $fileTokens tokens, but only $budget " +
+                            "($percent% of the context) can be used here. Try a smaller file.",
+                    )
+                }
+                return@launch
+            }
+            _state.update { state ->
+                val prefix = when {
+                    state.input.isBlank() -> ""
+                    state.input.endsWith("\n") -> "\n"
+                    else -> "\n\n"
+                }
+                state.copy(input = state.input + prefix + "--- $name ---\n" + text.trimEnd())
+            }
+        }
+    }
+
+    fun dismissAttachAlert() = _state.update { it.copy(attachAlert = null) }
 
     fun clearError() = _state.update { it.copy(error = null, canTryAnyway = false) }
 

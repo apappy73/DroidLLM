@@ -50,7 +50,7 @@ Native                  llama.cpp + libmtmd (single fork build), via JNI
 | `:engine:impl` | Android lib | JNI bindings to the native build; `TextEngine`, `VisionEngine` | `:engine:api` |
 | `:feature:browser` | Android lib | Future dedicated remote model detail/browse flows | sources |
 | `:feature:library` | Android lib | Model Repository (remote search + local library), import, storage management | sources, store |
-| `:feature:chat` | Android lib | Chat, history, image attach, personas, params | domain |
+| `:feature:chat` | Android lib | Chat, history, image and document attach, personas, params | domain |
 
 Rules:
 

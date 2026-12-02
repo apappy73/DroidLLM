@@ -103,13 +103,20 @@ original untouched. A model that is still downloading must finish first.
   abandoned drafts leave nothing behind; opening the app reopens the newest chat.
 - **Persistence**: conversations and their messages are stored in Room
   ([03-sources-and-store.md §7](./03-sources-and-store.md)). Only text is persisted — **attached
-  images are not saved**, so a reopened conversation shows the words but not the pictures.
+  images are not saved** (a folded-in document *is* text, so it is), and a reopened conversation shows
+  the words but not the pictures.
 - **Options**: **Response style** selects a preset for this chat; **Extra instructions** is optional
   guidance the model follows. These replace the technical labels "persona" and "system prompt" in the
   chat surface. **Response controls** explains that its values change answer variety; on a reasoning
   model it also carries a **Think before answering** switch at the top. Vision-only
   photo detail and projector memory controls also live here, not above the composer.
-- **Attachments**: the composer keeps a visible photo action; plus opens Photos, Camera, and Paste.
+- **Attachments**: a single composer action opens a menu. **Add a document** is always offered;
+  Photos, Camera, and Paste appear when the loaded model is vision-capable. A picked text file is
+  folded into the message being written, so it becomes ordinary prompt text and is saved with the
+  message. It is size-checked before it is accepted — a file larger than the whole context, or larger
+  than the share a document may take (65% of the window in a fresh chat, 50% once context has already
+  been used), is refused with a popup explaining the limit rather than silently truncated.
+  **Attached images are the exception**: they are not persisted (see below).
 - **Runtime & context**: a **Runtime settings** screen edits the load-time knobs — decode threads, the
   context window and the KV-cache "Save memory" preset (off / `Q8_0` / 2-bit) — and applies them by
   reloading the model (`docs/04-engine-api.md` §3); a
