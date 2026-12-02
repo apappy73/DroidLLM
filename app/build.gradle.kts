@@ -8,6 +8,12 @@ android {
     namespace = "com.droidllm.app"
     compileSdk = 35
 
+    // Pinned to the same NDK :engine:impl builds the native runtime with. AGP's
+    // stripReleaseDebugSymbols task resolves `llvm-strip` from this NDK; without a version the
+    // app module falls back to AGP's default NDK, which is not installed here, so the task finds
+    // no strip tool and packages every merged .so with its debug sections intact.
+    ndkVersion = "28.2.13676358"
+
     defaultConfig {
         applicationId = "com.droidllm.app"
         minSdk = 35

@@ -127,6 +127,8 @@ private class FakeEngine(private val tokens: List<String> = emptyList()) : Infer
 private class FakeSession(private var projectorLoaded: Boolean) : Session {
     override val isProjectorLoaded: Boolean get() = projectorLoaded
 
+    override val supportsThinking: Boolean = false
+
     var cancelled: Boolean = false
         private set
 

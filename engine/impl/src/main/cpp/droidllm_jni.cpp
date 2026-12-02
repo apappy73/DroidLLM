@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -33,6 +34,11 @@
 // call to it stays in this file.
 #include "mtmd-helper.h"
 #include "mtmd.h"
+
+// The fork's Jinja chat-template stack (docs/08-improvement-plan.md §5 D2). Unlike the deprecated
+// llama_chat_apply_template, it renders the model's own Jinja template and understands
+// `enable_thinking`, which is the only way to turn a reasoning model's thinking off.
+#include "chat.h"
 
 #include "android_accel_backend.h"
 #include "android_cpu_backend.h"
@@ -55,6 +61,9 @@ constexpr jint kResultContextOverflow = -2;
 constexpr jlong kLoadModelNotFound = -1;
 constexpr jlong kLoadFailed        = -2;
 constexpr jlong kLoadOutOfMemory   = -3;
+// The GGUF holds a tensor type this build does not know, so no amount of retrying will help
+// (docs/08-improvement-plan.md §5 D3): the file is newer than the runtime.
+constexpr jlong kLoadUnsupportedQuant = -4;
 
 // Result codes for loadProjector(), mirrored by NativeBridge.kt.
 constexpr jint kProjectorOk       = 0;
@@ -157,6 +166,21 @@ struct Session {
     // whole conversation (docs/08-improvement-plan.md §2 A1). Emptied whenever the context is
     // cleared in a way this bookkeeping cannot follow.
     std::vector<llama_token> cached_tokens;
+    // The model's Jinja chat templates, parsed once and reused while the plan's override is
+    // unchanged (docs/08-improvement-plan.md §5 D2). `nullptr` means no usable template was found,
+    // in which case prompts fall back to a plain role-prefixed transcript.
+    common_chat_templates_ptr templates;
+    std::string               templates_override;
+    bool                      templates_ready   = false;
+    // Whether those templates honour `enable_thinking`, so the UI can hide the Thinking toggle on a
+    // model that would ignore it.
+    bool                      supports_thinking = false;
+    // The thinking opener the template pre-filled into the generation prompt, empty when it pre-fills
+    // none. Some reasoning templates (Qwen3.5 and relatives) open the block for the model, so its
+    // streamed output has no `<think>` of its own and the app would show the reasoning as the answer;
+    // this tag is put back at the head of the stream so the app can still tell the two apart
+    // (docs/08-improvement-plan.md §5 D2).
+    std::string               thinking_prefix;
 };
 
 bool abort_callback(void * data) {
@@ -313,64 +337,111 @@ int detect_generation_threads() {
     return std::min(big, total);
 }
 
-// Applies the model's chat template and returns the formatted prompt, or an empty string when no
-// supported template can be found (the legacy matcher supports a predefined list, not Jinja).
-std::string apply_chat_template(const char * tmpl, const std::vector<llama_chat_message> & messages) {
-    const int32_t needed = llama_chat_apply_template(
-        tmpl, messages.data(), messages.size(), /*add_ass=*/true, nullptr, 0);
-    if (needed < 0) {
-        return {};
+// Parses the session's chat templates through the fork's Jinja stack, caching them so the template
+// is compiled once per (model, override) instead of on every turn. The plan's override wins; an
+// empty one lets the model's own template apply, and when neither exists the stack supplies a
+// default (chatml). A template that fails to parse is not fatal — the caller degrades to a plain
+// role-prefixed transcript.
+bool ensure_templates(Session * session, const std::string & template_override) {
+    if (session->templates_ready && session->templates_override == template_override) {
+        return session->templates != nullptr;
     }
-    std::vector<char> buffer(static_cast<size_t>(needed) + 1, '\0');
-    const int32_t written = llama_chat_apply_template(
-        tmpl, messages.data(), messages.size(), /*add_ass=*/true, buffer.data(),
-        static_cast<int32_t>(buffer.size()));
-    if (written < 0) {
-        return {};
+    session->templates.reset();
+    session->supports_thinking = false;
+    session->templates_override = template_override;
+    session->templates_ready   = true;
+    try {
+        session->templates = common_chat_templates_init(session->model, template_override);
+    } catch (const std::exception & error) {
+        LOGW("chat template rejected (%s); sending a plain role-prefixed transcript", error.what());
+        session->templates.reset();
+        return false;
     }
-    const size_t length = std::min<size_t>(static_cast<size_t>(written), buffer.size());
-    return std::string(buffer.data(), length);
+    if (session->templates != nullptr) {
+        session->supports_thinking =
+            common_chat_templates_support_enable_thinking(session->templates.get());
+        LOGI("chat templates: enable_thinking %s",
+             session->supports_thinking ? "honoured" : "not honoured");
+    }
+    return session->templates != nullptr;
 }
 
 // Builds the chat message list from the optional system instruction and the parallel role/content
-// arrays. The role/content strings live in [roles]/[contents], which must outlive the result.
-std::vector<llama_chat_message> build_messages(const std::string & system_text,
-                                               const std::vector<std::string> & roles,
-                                               const std::vector<std::string> & contents) {
-    std::vector<llama_chat_message> messages;
+// arrays. The strings are copied into the messages, so neither array has to outlive the result.
+std::vector<common_chat_msg> build_messages(const std::string & system_text,
+                                            const std::vector<std::string> & roles,
+                                            const std::vector<std::string> & contents) {
+    std::vector<common_chat_msg> messages;
     messages.reserve(roles.size() + 1);
     if (!system_text.empty()) {
-        messages.push_back({"system", system_text.c_str()});
+        common_chat_msg system;
+        system.role    = "system";
+        system.content = system_text;
+        messages.push_back(std::move(system));
     }
     const size_t count = std::min(roles.size(), contents.size());
     for (size_t i = 0; i < count; ++i) {
-        messages.push_back({roles[i].c_str(), contents[i].c_str()});
+        common_chat_msg message;
+        message.role    = roles[i];
+        message.content = contents[i];
+        messages.push_back(std::move(message));
     }
     return messages;
 }
 
-// Formats the whole conversation with the first template that works: the plan's, then the model's
-// own, then the built-in default. Falls back to a plain role-prefixed transcript when none is in the
-// legacy matcher's list, which supports a predefined set rather than Jinja.
-std::string format_messages(const llama_model * model, const char * tmpl,
-                            const std::vector<llama_chat_message> & messages) {
-    std::string formatted = apply_chat_template(tmpl, messages);
-    if (formatted.empty()) {
-        formatted = apply_chat_template(llama_model_chat_template(model, nullptr), messages);
+// The thinking opener to put back at the head of the model's output, or empty when there is none.
+// Some reasoning templates pre-fill the opener into the generation prompt (Qwen3.5 writes `<think>`
+// there when thinking is on), so the model continues mid-thought and its own stream never carries
+// the tag. Detected by the rendered prompt ending in the template's opener.
+std::string thinking_prefix_for(const common_chat_params & params, const std::string & prompt) {
+    if (!params.supports_thinking || params.thinking_start_tag.empty()) {
+        return {};
     }
-    if (formatted.empty()) {
-        formatted = apply_chat_template(nullptr, messages);
+    size_t end = prompt.size();
+    while (end > 0 && std::isspace(static_cast<unsigned char>(prompt[end - 1]))) {
+        --end;
     }
-    if (formatted.empty()) {
-        LOGW("no supported chat template; sending a plain role-prefixed transcript");
-        for (const llama_chat_message & message : messages) {
+    const std::string & tag = params.thinking_start_tag;
+    if (end >= tag.size() && prompt.compare(end - tag.size(), tag.size(), tag) == 0) {
+        return tag;
+    }
+    return {};
+}
+
+// Formats the whole conversation through the session's templates. [enable_thinking] is tri-state:
+// `-1` leaves the template's own default (thinking on for a reasoning model), while `0`/`1` turn it
+// off/on explicitly (docs/08-improvement-plan.md §5 D2). Falls back to a plain role-prefixed
+// transcript when no usable template is available.
+std::string format_messages(Session * session, const std::string & tmpl,
+                            const std::vector<common_chat_msg> & messages, int enable_thinking) {
+    session->thinking_prefix.clear();
+    if (ensure_templates(session, tmpl)) {
+        common_chat_templates_inputs inputs;
+        inputs.messages              = messages;
+        inputs.add_generation_prompt = true;
+        inputs.use_jinja             = true;
+        inputs.enable_thinking       = enable_thinking != 0;
+        try {
+            const common_chat_params & params =
+                common_chat_templates_apply(session->templates.get(), inputs);
+            const std::string formatted = params.prompt.str();
             if (!formatted.empty()) {
-                formatted += '\n';
+                session->thinking_prefix = thinking_prefix_for(params, formatted);
+                return formatted;
             }
-            formatted += message.role;
-            formatted += ": ";
-            formatted += message.content;
+        } catch (const std::exception & error) {
+            LOGW("chat template apply failed (%s); sending a plain role-prefixed transcript",
+                 error.what());
         }
+    }
+    std::string formatted;
+    for (const common_chat_msg & message : messages) {
+        if (!formatted.empty()) {
+            formatted += '\n';
+        }
+        formatted += message.role;
+        formatted += ": ";
+        formatted += message.content;
     }
     return formatted;
 }
@@ -453,7 +524,13 @@ jint stream_tokens(JNIEnv * env, Session * session, llama_sampler * chain, jobje
             break;
         }
 
-        const std::string text = token_to_text(session->vocab, token);
+        std::string text = token_to_text(session->vocab, token);
+        // The template opened the thinking block for the model, so its own output starts inside it
+        // and carries no opener; put the tag back at the head so the app splits reasoning from answer.
+        if (!text.empty() && !session->thinking_prefix.empty()) {
+            text.insert(0, session->thinking_prefix);
+            session->thinking_prefix.clear();
+        }
         if (!text.empty()) {
             const int keep = call_on_token(env, sink, text.data(), static_cast<int>(text.size()),
                                            static_cast<int>(token));
@@ -668,10 +745,18 @@ Java_com_droidllm_engine_impl_NativeBridge_loadModel(
         model = load_from_source(0);
     }
     if (model == nullptr) {
+        std::string tail;
         if (!descriptor_open_failed) {
-            set_last_error("llama_model_load_from_file failed: " + log_tail());
+            tail = log_tail();
+            set_last_error("llama_model_load_from_file failed: " + tail);
         }
         delete session;
+        // A GGUF whose tensor type id is outside the range this build knows fails with a specific
+        // ggml log line, and that is the one load failure the app can name as a quantization
+        // problem rather than a corrupt file (docs/08-improvement-plan.md §5 D3).
+        if (tail.find("has invalid ggml type") != std::string::npos) {
+            return kLoadUnsupportedQuant;
+        }
         return kLoadFailed;
     }
 
@@ -756,7 +841,7 @@ Java_com_droidllm_engine_impl_NativeBridge_cancel(JNIEnv *, jclass, jlong handle
 JNIEXPORT jint JNICALL
 Java_com_droidllm_engine_impl_NativeBridge_generate(
     JNIEnv * env, jclass, jlong handle, jstring system, jobjectArray roles, jobjectArray contents,
-    jstring chat_template,
+    jstring chat_template, jint enable_thinking,
     jint max_tokens, jfloat temperature, jint top_k, jfloat top_p, jfloat min_p,
     jfloat repeat_penalty, jint repeat_last_n, jfloat presence_penalty, jlong seed,
     jobject sink) {
@@ -779,10 +864,9 @@ Java_com_droidllm_engine_impl_NativeBridge_generate(
     const std::vector<std::string> role_list    = jstring_array_to_vector(env, roles);
     const std::vector<std::string> content_list = jstring_array_to_vector(env, contents);
 
-    const std::vector<llama_chat_message> messages =
+    const std::vector<common_chat_msg> messages =
         build_messages(system_text, role_list, content_list);
-    const std::string formatted = format_messages(
-        session->model, tmpl_text.empty() ? nullptr : tmpl_text.c_str(), messages);
+    const std::string formatted = format_messages(session, tmpl_text, messages, enable_thinking);
 
     int32_t n_tokens = llama_tokenize(session->vocab, formatted.data(),
                                       static_cast<int32_t>(formatted.size()),
@@ -989,7 +1073,7 @@ Java_com_droidllm_engine_impl_NativeBridge_unloadProjector(JNIEnv *, jclass, jlo
 JNIEXPORT jint JNICALL
 Java_com_droidllm_engine_impl_NativeBridge_generateMultimodal(
     JNIEnv * env, jclass, jlong handle, jstring system, jobjectArray roles, jobjectArray contents,
-    jstring chat_template,
+    jstring chat_template, jint enable_thinking,
     jobjectArray images, jintArray widths, jintArray heights,
     jint max_tokens, jfloat temperature, jint top_k, jfloat top_p, jfloat min_p,
     jfloat repeat_penalty, jint repeat_last_n, jfloat presence_penalty, jlong seed,
@@ -1034,10 +1118,9 @@ Java_com_droidllm_engine_impl_NativeBridge_generateMultimodal(
         }
     }
 
-    const std::vector<llama_chat_message> messages =
+    const std::vector<common_chat_msg> messages =
         build_messages(system_text, role_list, content_list);
-    const std::string formatted = format_messages(
-        session->model, tmpl_text.empty() ? nullptr : tmpl_text.c_str(), messages);
+    const std::string formatted = format_messages(session, tmpl_text, messages, enable_thinking);
 
     BitmapGuard bitmaps;
     bitmaps.bitmaps.assign(static_cast<size_t>(n_images), nullptr);
@@ -1162,6 +1245,22 @@ JNIEXPORT jint JNICALL
 Java_com_droidllm_engine_impl_NativeBridge_promptTokens(JNIEnv *, jclass, jlong handle) {
     auto * session = reinterpret_cast<Session *>(handle);
     return session != nullptr ? session->n_prompt_tokens : 0;
+}
+
+// Whether the model's template honours `enable_thinking` (docs/08-improvement-plan.md §5 D2), so the
+// chat UI can hide the Thinking toggle on a model that would ignore it. It parses the template on
+// first use — priming the same cache generate() reads — so the answer is known before the first turn.
+JNIEXPORT jboolean JNICALL
+Java_com_droidllm_engine_impl_NativeBridge_supportsThinking(
+    JNIEnv * env, jclass, jlong handle, jstring chat_template) {
+    auto * session = reinterpret_cast<Session *>(handle);
+    if (session == nullptr) {
+        return JNI_FALSE;
+    }
+    if (!ensure_templates(session, jstring_to_string(env, chat_template))) {
+        return JNI_FALSE;
+    }
+    return session->supports_thinking ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL

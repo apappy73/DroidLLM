@@ -154,6 +154,25 @@ class ModelRouterTest {
         assertTrue(error.message.contains("GB needed"), "unexpected message: ${error.message}")
     }
 
+    @Test
+    fun `try-anyway plans the smallest context instead of refusing`() {
+        // The same oversized model the test above refuses is planned when the user overrides the gate
+        // (`docs/08-improvement-plan.md` §5 D4): it lands on the minimum context so the device has the
+        // best chance of actually holding it.
+        val plan = ModelRouter.route(
+            RouteRequest(
+                model = lm("qwen35", files = listOf(file("model.gguf", sizeBytes = 9L * GB))),
+                device = device,
+                lmInfo = info("qwen35"),
+                projector = projectorRow("qwen3vl_merger"),
+                projectorInfo = clipInfo("qwen3vl_merger"),
+            ),
+            tryAnyway = true,
+        )
+        assertTrue(plan is EnginePlan.Vision, "expected Vision, got $plan")
+        assertEquals(MemoryEstimator.MIN_CONTEXT_LENGTH, (plan as EnginePlan.Vision).contextLength)
+    }
+
     // --- Fixtures --------------------------------------------------------------------------------------
 
     private companion object {

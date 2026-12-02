@@ -262,6 +262,13 @@ internal class FakeNative : NativeEngine {
     var blockUntilCancelled = false
     var loadProjectorResult = PROJECTOR_OK
 
+    /** What supportsThinking() reports; false matches a model without a thinking-aware template. */
+    var thinkingSupported = false
+
+    /** The tri-state `enable_thinking` the last generate() handed over (docs/08-improvement-plan.md §5 D2). */
+    var enableThinkingLastSeen = Int.MIN_VALUE
+        private set
+
     /** KV-cache types the last loadModel() handed over, as native ggml_type ids. */
     var kvTypeKLastSeen = 0
         private set
@@ -328,6 +335,7 @@ internal class FakeNative : NativeEngine {
         roles: Array<String>,
         contents: Array<String>,
         chatTemplate: String?,
+        enableThinking: Int,
         maxTokens: Int,
         temperature: Float,
         topK: Int,
@@ -341,6 +349,7 @@ internal class FakeNative : NativeEngine {
     ): Int {
         rolesLastSeen = roles.toList()
         contentsLastSeen = contents.toList()
+        enableThinkingLastSeen = enableThinking
         return replay(sink)
     }
 
@@ -350,6 +359,7 @@ internal class FakeNative : NativeEngine {
         roles: Array<String>,
         contents: Array<String>,
         chatTemplate: String?,
+        enableThinking: Int,
         images: Array<ByteArray>,
         widths: IntArray,
         heights: IntArray,
@@ -366,11 +376,14 @@ internal class FakeNative : NativeEngine {
     ): Int {
         rolesLastSeen = roles.toList()
         contentsLastSeen = contents.toList()
+        enableThinkingLastSeen = enableThinking
         imageCountLastSeen = images.size
         return replay(sink)
     }
 
     override fun promptTokens(handle: Long): Int = promptTokens
+
+    override fun supportsThinking(handle: Long, chatTemplate: String?): Boolean = thinkingSupported
 
     override fun lastError(): String = lastErrorMessage
 

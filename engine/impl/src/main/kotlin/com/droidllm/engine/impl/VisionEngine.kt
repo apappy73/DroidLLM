@@ -51,9 +51,9 @@ class VisionEngine internal constructor(
         // Stored locations are content URIs, whose files the app's uid cannot open; the locator opens
         // them so the native loader can read from the descriptors (docs/00-architecture.md §3).
         val openedLm = locator.resolve(vision.lm.paths)
-        val handle = try {
+        val (handle, supportsThinking) = try {
             withContext(decodeDispatcher) {
-                native.loadModel(
+                val loaded = native.loadModel(
                     paths = openedLm.paths,
                     descriptors = openedLm.descriptors,
                     contextLength = params.contextLength,
@@ -63,6 +63,13 @@ class VisionEngine internal constructor(
                     kvTypeK = params.kvTypeK.nativeCode(),
                     kvTypeV = params.kvTypeV.nativeCode(),
                 )
+                // Checked on the same thread as the load, before the session is handed out
+                // (docs/08-improvement-plan.md §5 D2).
+                loaded to if (isLoadFailure(loaded)) {
+                    false
+                } else {
+                    native.supportsThinking(loaded, vision.chatTemplate)
+                }
             }
         } catch (failure: Throwable) {
             openedLm.close()
@@ -101,7 +108,14 @@ class VisionEngine internal constructor(
         }
 
         return LoadedModel(
-            VisionSession(native, handle, vision.chatTemplate, openedLm, openedProjector),
+            VisionSession(
+                native,
+                handle,
+                vision.chatTemplate,
+                supportsThinking,
+                openedLm,
+                openedProjector,
+            ),
             plan,
         )
     }
@@ -133,6 +147,7 @@ class VisionEngine internal constructor(
                     roles = roles,
                     contents = contents,
                     chatTemplate = visionSession.chatTemplate,
+                    enableThinking = params.enableThinking.thinkingNativeCode(),
                     maxTokens = -1,
                     temperature = params.temperature,
                     topK = params.topK,
@@ -151,6 +166,7 @@ class VisionEngine internal constructor(
                     roles = roles,
                     contents = contents,
                     chatTemplate = visionSession.chatTemplate,
+                    enableThinking = params.enableThinking.thinkingNativeCode(),
                     images = Array(images.size) { images[it].rgba },
                     widths = IntArray(images.size) { images[it].width },
                     heights = IntArray(images.size) { images[it].height },
@@ -198,6 +214,7 @@ internal class VisionSession(
     private val native: NativeEngine,
     handle: Long,
     val chatTemplate: String?,
+    override val supportsThinking: Boolean,
     private val lmFiles: ResolvedFiles,
     private val projectorFiles: ResolvedFiles,
 ) : Session {

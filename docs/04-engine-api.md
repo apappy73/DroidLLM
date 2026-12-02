@@ -105,7 +105,9 @@ data class LoadParams(
     val nThreads: Int? = null,        // default: performance-ish cores
     val nGpuLayers: Int? = null,      // -1 = all layers; see backend notes
     val offloadProjector: Boolean = true,
-    val imageMaxTokens: Int? = null    // vision only; default if null (mtmd fixes it at init)
+    val imageMaxTokens: Int? = null,   // vision only; default if null (mtmd fixes it at init)
+    val kvTypeK: KvCacheType? = null,  // KV-cache key type; null = F16 default (D5)
+    val kvTypeV: KvCacheType? = null   // KV-cache value type; null = F16 default (D5)
 )
 
 data class SamplingParams(
@@ -129,13 +131,18 @@ Notes:
   budget at projector init, so it is passed on `load`; default it so small-context models don't
   truncate text, and surface it in the chat UI (see [06-ux-flows.md](./06-ux-flows.md)). Changing it
   requires a reload.
+- **KV-cache quant** (`kvTypeK` / `kvTypeV`, `KvCacheType { F16, Q8_0, PQ2_0M }`): stores the cache at
+  a narrower type so a longer context fits the same memory (`docs/08-improvement-plan.md` §5.3 D5).
+  `null`/`F16` leaves the engine default untouched; a quantized V cache needs flash attention, which
+  the JNI auto-enables. It is a **load** param, so changing it reloads the model.
 - **Presets**: ship per-family sampler presets (e.g. Bonsai's recommended values) so users get correct
   defaults without reading model cards.
-- **Runtime knobs**: the two load params the UI exposes — `contextLength` and `nThreads` — come from
-  the persisted runtime settings (`docs/03-sources-and-store.md` §7) and are read at `load` time, so
-  changing them reloads the model (`docs/06-ux-flows.md` §4). A requested `contextLength` is clamped
-  **down** to the router's `fittingContextLength`, so asking for more than the device can hold is
-  harmless and never fails the load.
+- **Runtime knobs**: the load params the UI exposes — `contextLength`, `nThreads`, `nGpuLayers`
+  (acceleration) and `kvTypeK` / `kvTypeV` (KV-cache preset) — come from the persisted runtime settings
+  (`docs/03-sources-and-store.md` §7) and are read at `load` time, so changing them reloads the model
+  (`docs/06-ux-flows.md` §4). A requested `contextLength` is clamped **down** to the router's
+  `fittingContextLength`, so asking for more than the device can hold is harmless and never fails the
+  load.
 
 ## 4. Streaming & cancellation
 

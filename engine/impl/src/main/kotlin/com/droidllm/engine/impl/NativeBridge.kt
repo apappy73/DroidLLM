@@ -15,6 +15,10 @@ internal const val LOAD_MODEL_NOT_FOUND = -1L
 internal const val LOAD_FAILED_MODEL = -2L
 internal const val LOAD_OUT_OF_MEMORY = -3L
 
+// The GGUF holds a tensor type this build cannot decode, so the file is newer than the runtime and
+// no retry will help (docs/08-improvement-plan.md §5 D3).
+internal const val LOAD_UNSUPPORTED_QUANTIZATION = -4L
+
 /**
  * Whether a [NativeEngine.loadModel] return is a failure instead of a session handle.
  *
@@ -23,7 +27,8 @@ internal const val LOAD_OUT_OF_MEMORY = -3L
  * code by sign.
  */
 internal fun isLoadFailure(handle: Long): Boolean =
-    handle == LOAD_MODEL_NOT_FOUND || handle == LOAD_FAILED_MODEL || handle == LOAD_OUT_OF_MEMORY
+    handle == LOAD_MODEL_NOT_FOUND || handle == LOAD_FAILED_MODEL ||
+        handle == LOAD_OUT_OF_MEMORY || handle == LOAD_UNSUPPORTED_QUANTIZATION
 
 // Return values of NativeBridge.loadProjector.
 internal const val PROJECTOR_OK = 0
@@ -43,6 +48,17 @@ internal fun KvCacheType?.nativeCode(): Int = when (this) {
     null, KvCacheType.F16 -> 0
     KvCacheType.Q8_0 -> 8      // GGML_TYPE_Q8_0
     KvCacheType.PQ2_0M -> 145  // GGML_TYPE_PQ2_0M, Prism min/max Q2_0 (KV-only)
+}
+
+/**
+ * The tri-state `enable_thinking` the native template renderer expects (`docs/08-improvement-plan.md`
+ * §5 D2): `-1` leaves the template's own default in place (thinking on for a reasoning model), `0`
+ * turns thinking off and `1` forces it on. A `null` [SamplingParams.enableThinking] maps to unset.
+ */
+internal fun Boolean?.thinkingNativeCode(): Int = when (this) {
+    null -> -1
+    false -> 0
+    true -> 1
 }
 
 /**
@@ -109,6 +125,9 @@ internal interface NativeEngine {
      * [roles] and [contents] are parallel and describe the conversation oldest-first; the native
      * side renders all of them through [chatTemplate], so the model sees the whole conversation
      * rather than a single turn (`docs/04-engine-api.md` §1).
+     *
+     * [enableThinking] is the tri-state `enable_thinking` ([thinkingNativeCode]) the model's own
+     * template consumes (`docs/08-improvement-plan.md` §5 D2).
      */
     fun generate(
         handle: Long,
@@ -116,6 +135,7 @@ internal interface NativeEngine {
         roles: Array<String>,
         contents: Array<String>,
         chatTemplate: String?,
+        enableThinking: Int,
         maxTokens: Int,
         temperature: Float,
         topK: Int,
@@ -140,6 +160,7 @@ internal interface NativeEngine {
         roles: Array<String>,
         contents: Array<String>,
         chatTemplate: String?,
+        enableThinking: Int,
         images: Array<ByteArray>,
         widths: IntArray,
         heights: IntArray,
@@ -157,6 +178,13 @@ internal interface NativeEngine {
 
     /** Prompt tokens evaluated by the most recent [generate] on [handle]. */
     fun promptTokens(handle: Long): Int
+
+    /**
+     * Whether the model behind [handle] ships a template that honours `enable_thinking`, so the UI
+     * can offer the Thinking toggle only where it does something (`docs/08-improvement-plan.md` §5
+     * D2). False when the model has no usable template.
+     */
+    fun supportsThinking(handle: Long, chatTemplate: String?): Boolean
 
     /** The human-readable message for the last native failure, for logs. */
     fun lastError(): String
@@ -214,6 +242,7 @@ internal object NativeBridge : NativeEngine {
         roles: Array<String>,
         contents: Array<String>,
         chatTemplate: String?,
+        enableThinking: Int,
         maxTokens: Int,
         temperature: Float,
         topK: Int,
@@ -232,6 +261,7 @@ internal object NativeBridge : NativeEngine {
         roles: Array<String>,
         contents: Array<String>,
         chatTemplate: String?,
+        enableThinking: Int,
         images: Array<ByteArray>,
         widths: IntArray,
         heights: IntArray,
@@ -248,6 +278,8 @@ internal object NativeBridge : NativeEngine {
     ): Int
 
     external override fun promptTokens(handle: Long): Int
+
+    external override fun supportsThinking(handle: Long, chatTemplate: String?): Boolean
 
     external override fun lastError(): String
 }

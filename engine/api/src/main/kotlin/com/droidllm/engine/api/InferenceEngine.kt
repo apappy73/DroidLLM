@@ -61,6 +61,13 @@ interface Session {
     val isProjectorLoaded: Boolean
 
     /**
+     * Whether the loaded model's chat template honours `enable_thinking`, so the chat UI offers the
+     * Thinking toggle only where it changes the prompt (`docs/08-improvement-plan.md` §5 D2). False
+     * when the model has no usable template.
+     */
+    val supportsThinking: Boolean
+
+    /**
      * Requests cancellation of the in-flight [InferenceEngine.generate]. The decode loop polls this
      * and finishes with [StopReason.CANCELLED]; a no-op when nothing is generating (§4).
      */

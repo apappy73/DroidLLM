@@ -36,7 +36,11 @@ endif()
 # add_subdirectory build cannot pick up a different default. Tools, tests, server and the
 # unified binary are not shipped (docs/05-native-build.md §2).
 set(BUILD_SHARED_LIBS    ON  CACHE BOOL "" FORCE)
-set(LLAMA_BUILD_COMMON   OFF CACHE BOOL "" FORCE)
+# The Jinja chat stack lives in the fork's `common` library; the JNI shim renders prompts through
+# `common_chat_templates_apply` so the model's own template decides the prompt — including whether
+# thinking is enabled (`docs/08-improvement-plan.md` §5 D2). `common` is the only extra target
+# `LLAMA_BUILD_COMMON` adds here, since tools/tests/examples stay off below.
+set(LLAMA_BUILD_COMMON   ON  CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TOOLS    OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -201,8 +205,13 @@ target_include_directories(droidllm_jni PRIVATE
     ${LLAMA_CPP_DIR}/include
     ${LLAMA_CPP_DIR}/ggml/include
     # mtmd.h / mtmd-helper.h — the multimodal API VisionEngine drives (docs/04-engine-api.md §2).
-    ${LLAMA_CPP_DIR}/tools/mtmd)
-target_link_libraries(droidllm_jni PRIVATE llama ggml mtmd)
+    ${LLAMA_CPP_DIR}/tools/mtmd
+    # chat.h — the Jinja chat-template API the shim renders prompts with (§5 D2). `llama-common`
+    # also exports its own include dir, but naming it here keeps the shim readable.
+    ${LLAMA_CPP_DIR}/common)
+# llama-common carries the Jinja chat stack (chat.cpp / jinja/*); mtmd must not link it, but the
+# shim is free to (tools/mtmd/CMakeLists.txt only forbids it on the mtmd target itself).
+target_link_libraries(droidllm_jni PRIVATE llama ggml mtmd llama-common)
 
 # Log is the only Android library the shim needs.
 find_library(log-lib log)

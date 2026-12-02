@@ -30,7 +30,15 @@ const val DEFAULT_CONTEXT_LENGTH: Int = 4096
  */
 object ModelRouter {
 
-    fun route(request: RouteRequest): EnginePlan {
+    /**
+     * @param tryAnyway when `true`, a vision model the [MemoryEstimator] says does not fit is still
+     *   planned at the smallest useful context instead of being refused, so the user can attempt the
+     *   load and fall back to a real engine error if the device truly cannot hold it. The estimate is
+     *   uncalibrated (`docs/04-engine-api.md` §5), so this is the "Try anyway" escape hatch
+     *   (`docs/08-improvement-plan.md` §5 D4). Capability refusals (split, projector, arch) are never
+     *   bypassed.
+     */
+    fun route(request: RouteRequest, tryAnyway: Boolean = false): EnginePlan {
         // A projector row lives in its own `models` entry, but filter defensively so a stray PROJECTOR
         // file on the LM row can never be handed to the LM path.
         val lmFiles = request.model.files.filterNot { it.role == FileRole.PROJECTOR }
@@ -74,18 +82,24 @@ object ModelRouter {
             projectorBytes = proj.totalBytes,
             requested = contextLength,
             availableRamBytes = request.device.availableRamBytes,
-        ) ?: return EnginePlan.Unsupported(
-            RouterError.InsufficientMemory(
-                MemoryEstimator.estimate(
-                    lmBytes = lm.totalBytes,
-                    contextLength = MemoryEstimator.MIN_CONTEXT_LENGTH,
-                    vision = true,
-                    projectorBytes = proj.totalBytes,
+        ) ?: if (tryAnyway) {
+            // The estimate is uncalibrated, so honour the user's "Try anyway" at the smallest useful
+            // context rather than refusing; a real load error still surfaces if it cannot hold it.
+            minOf(contextLength, MemoryEstimator.MIN_CONTEXT_LENGTH)
+        } else {
+            return EnginePlan.Unsupported(
+                RouterError.InsufficientMemory(
+                    MemoryEstimator.estimate(
+                        lmBytes = lm.totalBytes,
+                        contextLength = MemoryEstimator.MIN_CONTEXT_LENGTH,
+                        vision = true,
+                        projectorBytes = proj.totalBytes,
+                    ),
+                    request.device.availableRamBytes,
                 ),
-                request.device.availableRamBytes,
-            ),
-            warnings,
-        )
+                warnings,
+            )
+        }
 
         return EnginePlan.Vision(
             lm = lm,

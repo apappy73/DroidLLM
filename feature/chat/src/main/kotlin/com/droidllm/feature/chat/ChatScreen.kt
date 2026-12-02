@@ -49,6 +49,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
@@ -168,6 +169,7 @@ fun ChatRoute(
         onSpeakMessage = viewModel::speakMessage,
         onStopSpeaking = viewModel::stopSpeaking,
         onDismissError = viewModel::clearError,
+        onTryAnyway = viewModel::loadAnyway,
     )
 }
 
@@ -202,6 +204,8 @@ fun ChatScreen(
     onSpeakMessage: (Int) -> Unit,
     onStopSpeaking: () -> Unit,
     onDismissError: () -> Unit,
+    /** Retries the load past the router's memory gate (`docs/08-improvement-plan.md` §5 D4). */
+    onTryAnyway: () -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -298,7 +302,20 @@ fun ChatScreen(
                 }
 
                 state.error?.let { message ->
-                    Banner(text = message, isError = true, action = "Dismiss", onAction = onDismissError)
+                    if (state.canTryAnyway) {
+                        // The router's memory gate is uncalibrated, so offer a bypass alongside dismiss
+                        // (`docs/08-improvement-plan.md` §5 D4).
+                        Banner(
+                            text = message,
+                            isError = true,
+                            action = "Try anyway",
+                            onAction = onTryAnyway,
+                            secondaryAction = "Dismiss",
+                            onSecondaryAction = onDismissError,
+                        )
+                    } else {
+                        Banner(text = message, isError = true, action = "Dismiss", onAction = onDismissError)
+                    }
                 }
                 state.warnings.forEach { code ->
                     Banner(text = warningMessage(code), isError = false, action = null, onAction = {})
@@ -354,6 +371,7 @@ fun ChatScreen(
     if (showSampling) {
         SamplingDialog(
             sampler = state.sampler,
+            supportsThinking = state.supportsThinking,
             onChange = onSamplerChange,
             onDismiss = { showSampling = false },
         )
@@ -759,7 +777,14 @@ private fun RenameDialog(initial: String, onDismiss: () -> Unit, onConfirm: (Str
 }
 
 @Composable
-private fun Banner(text: String, isError: Boolean, action: String?, onAction: () -> Unit) {
+private fun Banner(
+    text: String,
+    isError: Boolean,
+    action: String?,
+    onAction: () -> Unit,
+    secondaryAction: String? = null,
+    onSecondaryAction: () -> Unit = {},
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = androidx.compose.material3.CardDefaults.cardColors(
@@ -781,6 +806,9 @@ private fun Banner(text: String, isError: Boolean, action: String?, onAction: ()
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (secondaryAction != null) {
+                TextButton(onClick = onSecondaryAction) { Text(secondaryAction) }
+            }
             if (action != null) {
                 TextButton(onClick = onAction) { Text(action) }
             }
@@ -1065,6 +1093,7 @@ private fun ImageSettingsDialog(
 @Composable
 private fun SamplingDialog(
     sampler: SamplerSettings,
+    supportsThinking: Boolean,
     onChange: (SamplerSettings) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1082,6 +1111,23 @@ private fun SamplingDialog(
                     "These controls change how varied answers are. The defaults work well for most chats.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                // Only a model whose template honours `enable_thinking` shows this (§5 D2): on any
+                // other model the switch would do nothing. Kept above the sliders so it stays on
+                // screen without scrolling the dialog.
+                if (supportsThinking) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Think before answering",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Switch(
+                            checked = sampler.thinking,
+                            onCheckedChange = { onChange(sampler.copy(thinking = it)) },
+                        )
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 LabeledSlider("Variety", sampler.temperature, 0f..2f) {
                     onChange(sampler.copy(temperature = it))

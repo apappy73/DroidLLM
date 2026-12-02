@@ -33,10 +33,10 @@ Every native item assumes the pinned PrismML build
 | C | C1 Voice input + read-aloud | Compose | no | Done (§4.1) |
 | C | C2 Model move / export (unload if loaded) | Kotlin | no | Done (§4.2) |
 | C | C3 Thermal / battery awareness | Kotlin | no | Done (§4.3) |
-| D | D1 Memory-pressure handling (`ComponentCallbacks2`) | Kotlin + engine | no | Not started |
-| D | D2 Wire `enableThinking` | native | no | Not started |
-| D | D3 Emit `UnsupportedQuantization` | native | no | Not started |
-| D | D4 Calibrate memory estimate + "Try anyway" | Kotlin | partial | Not started |
+| D | D1 Memory-pressure handling (`ComponentCallbacks2`) | Kotlin + engine | no | Dropped (§5 D1) |
+| D | D2 Wire `enableThinking` | native | no | Done — Jinja chat stack on; tri-state `enable_thinking` + Thinking toggle (§5 D2) |
+| D | D3 Emit `UnsupportedQuantization` | native | no | Done — ggml "invalid ggml type" mapped to the dedicated error (§5 D3) |
+| D | D4 Bypass the memory gate ("Try anyway") | Kotlin | no | Reduced — bypass only, calibration deferred (§5 D4) |
 | D | D5 KV-cache quantization | native | no | Done |
 | E | E1 User-message edit / copy (user feedback) | Compose | no | Done |
 
@@ -48,9 +48,11 @@ Every native item assumes the pinned PrismML build
 - A3 consumes the same GGUF on every tier — it must not touch the store, router, parser or projector
   pairing (see the engine verdict in §10).
 - Pure-Kotlin items (A2, A4, B5, B8, E1) can proceed in parallel with the spikes.
-- **One schema change total:** an `ALTER TABLE app_settings` migration adds `wifiOnly` for B9 —
-  delivered as `MIGRATION_6_7`, since A3 already consumed `MIGRATION_4_5` / `MIGRATION_5_6`; nothing
-  else changes. B9's resume-on-launch needs *no* schema change (see §3.3).
+- **Schema changes stay additive:** each item that needs a column adds a **nullable** one in its own
+  migration and never rewrites a row. So far: `MIGRATION_4_5` / `MIGRATION_5_6` (A3),
+  `MIGRATION_6_7` (`app_settings.wifiOnly`, B9), `MIGRATION_7_8` (`app_settings.readAloud`, C1) and
+  `MIGRATION_8_9` (`runtime_settings.kvCache`, D5). B9's resume-on-launch needs *no* schema change
+  (see §3.3).
 
 ---
 
@@ -313,12 +315,14 @@ Every native item assumes the pinned PrismML build
 
 ### D1. Memory-pressure handling (`ComponentCallbacks2`)
 
-- **Problem:** the projector-unload-on-pressure design ([00-architecture.md §4](./00-architecture.md)) is
-  documented but **unwired**; a loaded model competes with the OS and risks a kill.
-- **Approach:** register `ComponentCallbacks2` in the Application; on `onTrimMemory(TRIM_MEMORY_RUNNING_*)`
-  unload the projector first (already supported), then trim KV / unload the LM as a last resort. Route the
-  callback to the engine holder (shared VM / container).
-- **Verify:** trigger a trim in a test → projector unloaded, LM retained.
+- **Status: Dropped.** Nothing in the app responds to memory pressure today (no `ComponentCallbacks2`
+  anywhere), so a backgrounded app with a model resident can be killed by the OS. For a foreground chat
+  tool that costs a **reload**, not correctness — the user reopens and loads again — so it is not worth
+  the surface area now. The design below is kept in case it bites later.
+- **Would-be problem:** the projector-unload-on-pressure design ([00-architecture.md §4](./00-architecture.md))
+  is documented but **unwired**; a loaded model competes with the OS and risks a kill.
+- **Would-be approach:** register `ComponentCallbacks2` in the Application; on `onTrimMemory(TRIM_MEMORY_RUNNING_*)`
+  unload the projector first (already supported), then trim KV / unload the LM as a last resort.
 
 ### D2. Wire `enableThinking`
 
@@ -328,6 +332,21 @@ Every native item assumes the pinned PrismML build
   supporting models.
 - **Touches:** [EngineParams.kt](../engine/api/src/main/kotlin/com/droidllm/engine/api/EngineParams.kt),
   [NativeBridge.kt](../engine/impl/src/main/kotlin/com/droidllm/engine/impl/NativeBridge.kt), JNI, chat UI.
+- **Status: Done.** The shim now renders prompts through the fork's **Jinja chat stack** instead of the
+  legacy `llama_chat_apply_template` chain: the CMake build enables `LLAMA_BUILD_COMMON` and the shim
+  calls `common_chat_templates_init` / `common_chat_templates_apply`, whose `common_chat_templates_inputs`
+  carry `enable_thinking`. The parsed templates are cached on the session (one compile per model +
+  override), so the per-turn cost is unchanged. `SamplingParams.enableThinking` is **tri-state**
+  (`null` leaves the model's own default, `false` disables, `true` forces) and is threaded
+  Kotlin → `NativeBridge` → JNI. A new `Session.supportsThinking` probe
+  (`common_chat_templates_support_enable_thinking`) drives a **Think before answering** switch in the
+  **Response controls** dialog, shown only on a model whose template actually honours the flag and
+  placed above the sliders so it stays visible without scrolling.
+  Unlike the legacy chain, the Jinja stack also *pre-fills* the reasoning opener: the Qwen3.5 template
+  writes the opener into the generation prompt while thinking is on, so the model's own stream carries
+  no `<think>` and its reasoning would surface as the answer. The shim detects a rendered prompt that
+  ends in the template's `thinking_start_tag` and re-injects that tag at the head of the stream, so the
+  app's `<think>` split keeps routing the reasoning to the collapsed section.
 
 ### D3. Emit `UnsupportedQuantization`
 
@@ -338,16 +357,33 @@ Every native item assumes the pinned PrismML build
   [01-gguf-parser.md](./01-gguf-parser.md) findings).
 - **Touches:** [EngineError.kt](../engine/api/src/main/kotlin/com/droidllm/engine/api/EngineError.kt),
   JNI status codes, [NativeBridge.kt](../engine/impl/src/main/kotlin/com/droidllm/engine/impl/NativeBridge.kt).
+- **Status: Done.** ggml reports an unknown tensor type during load with the deterministic log line
+  `tensor '%s' has invalid ggml type %d. should be in [0, %d)` (`ggml/src/gguf.cpp`). The shim already
+  captures native log lines into a tail buffer, so on a load failure it scans that tail for
+  `has invalid ggml type` and returns the dedicated native code `-4`, which Kotlin maps to
+  `EngineError.UnsupportedQuantization` — a message that says the file is newer than the runtime, so no
+  retry will help.
 
-### D4. Calibrate the memory estimate + "Try anyway"
+### D4. Bypass the memory gate ("Try anyway")  *(calibration deferred)*
 
-- **Problem:** the flat per-token KV constant is uncalibrated; the router hard-refuses models that might
-  fit.
-- **Approach:** calibrate constants on real devices; when the router returns `InsufficientMemory`, offer a
-  **Try anyway** path that bypasses the gate with a warning.
-- **Touches:** [MemoryEstimator.kt](../core/model/src/main/kotlin/com/droidllm/core/model/MemoryEstimator.kt),
-  [ModelRouter.kt](../core/model/src/main/kotlin/com/droidllm/core/model/ModelRouter.kt),
-  [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt), error banner.
+- **Status: reduced scope.** The router **hard-refuses** a model the estimate cannot fit — it returns
+  `EnginePlan.Unsupported(InsufficientMemory)` before any load, so there is no "load test" the user can
+  run. Ship only the **Try anyway** escape hatch: when the router refuses for want of memory, let the
+  user load past the gate with a warning, so the app stays usable on a model the (conservative)
+  estimate wrongly rejects. Genuinely unsupported models stay refused.
+- **Deferred:** calibrating the flat per-token KV constant in [MemoryEstimator.kt](../core/model/src/main/kotlin/com/droidllm/core/model/MemoryEstimator.kt)
+  on real devices — nice-to-have, and now interacting with D5 (the estimator still assumes F16 KV, so a
+  quantized cache fits more than the gate predicts).
+- **Problem:** the flat per-token KV constant is uncalibrated, so [ModelRouter.kt](../core/model/src/main/kotlin/com/droidllm/core/model/ModelRouter.kt)
+  hard-refuses models that might fit.
+- **Approach:** thread a `tryAnyway` flag from the error surface through `ChatViewModel.load` so the
+  router skips the `InsufficientMemory` gate (still honoring the capability gates — split, projector,
+  arch).
+- **Touches:** [ModelRouter.kt](../core/model/src/main/kotlin/com/droidllm/core/model/ModelRouter.kt),
+  [ChatViewModel.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt),
+  [ChatUiState.kt](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatUiState.kt), error banner.
+- **Verify:** a refused model offers **Try anyway**; forcing it proceeds to load and either runs or fails
+  with a real load error, while a truly unsupported model still shows the capability message.
 
 ### D5. KV-cache quantization (`pq2_0m`)
 

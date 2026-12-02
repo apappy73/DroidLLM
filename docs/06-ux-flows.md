@@ -16,9 +16,9 @@ and projectors is either automatic or surfaced as plain-language guidance.
 | **Storage Manager** | Actual model/database/cache usage, model removal, RAM release, database vacuum |
 | **Model detail** | Size, quant, architecture, vision badge, **estimated RAM**, download/import action |
 | **Chat** | Multi-turn conversation, streaming output, history drawer, images, personas, sampler controls |
-| **Runtime settings** | Load-time knobs: decode threads, context window (applying reloads the model) |
+| **Runtime settings** | Load-time knobs: decode threads, context window and the KV-cache "Save memory" preset (applying reloads the model) |
 | **Context inspector** | How full the loaded model's context window is, from the engine's last run |
-| **Settings** | Hugging Face access token (`HF_TOKEN`) and the Wi-Fi-only download gate; source preference, preset defaults planned |
+| **Settings** | Hugging Face access token (`HF_TOKEN`), the Wi-Fi-only download gate and "read replies aloud"; source preference, preset defaults planned |
 
 Every screen draws edge-to-edge (`targetSdk 35`). The chat surface inherits its insets from Material 3
 `Scaffold`; the library surfaces — `ModelRepositoryScreen`, `StorageManagerScreen`, `SettingsScreen` —
@@ -98,11 +98,13 @@ original untouched. A model that is still downloading must finish first.
   images are not saved**, so a reopened conversation shows the words but not the pictures.
 - **Options**: **Response style** selects a preset for this chat; **Extra instructions** is optional
   guidance the model follows. These replace the technical labels "persona" and "system prompt" in the
-  chat surface. **Response controls** explains that its values change answer variety. Vision-only
+  chat surface. **Response controls** explains that its values change answer variety; on a reasoning
+  model it also carries a **Think before answering** switch at the top. Vision-only
   photo detail and projector memory controls also live here, not above the composer.
 - **Attachments**: the composer keeps a visible photo action; plus opens Photos, Camera, and Paste.
-- **Runtime & context**: a **Runtime settings** screen edits the load-time knobs — decode threads and
-  the context window — and applies them by reloading the model (`docs/04-engine-api.md` §3); a
+- **Runtime & context**: a **Runtime settings** screen edits the load-time knobs — decode threads, the
+  context window and the KV-cache "Save memory" preset (off / `Q8_0` / 2-bit) — and applies them by
+  reloading the model (`docs/04-engine-api.md` §3); a
   **Context inspector** shows how full that window is. The inspector's figures come from the engine's
   `Stats` event (prompt + generated tokens, tok/s), since the app cannot tokenize on its own. Both are
   reached from the chat top bar.

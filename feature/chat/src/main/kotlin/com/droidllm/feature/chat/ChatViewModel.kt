@@ -17,6 +17,7 @@ import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.MessageRole
 import com.droidllm.core.model.ModelRouter
 import com.droidllm.core.model.RouteRequest
+import com.droidllm.core.model.RouterError
 import com.droidllm.core.model.RuntimeSettings
 import com.droidllm.core.model.ThermalPressure
 import com.droidllm.data.sources.LocalFileSource
@@ -207,10 +208,25 @@ class ChatViewModel(
 
     /** Loads (or reloads) the selected model on the engine its plan routes to. */
     fun loadSelected() {
+        loadInternal(tryAnyway = false)
+    }
+
+    /**
+     * Retries the selected load past the router's memory gate (`docs/08-improvement-plan.md` §5 D4):
+     * the estimate is uncalibrated, so the user may attempt a model it refused and fall back to a real
+     * load error if the device truly cannot hold it.
+     */
+    fun loadAnyway() {
+        loadInternal(tryAnyway = true)
+    }
+
+    private fun loadInternal(tryAnyway: Boolean) {
         val modelId = _state.value.selectedModelId ?: return
         viewModelScope.launch {
             unloadInternal()
-            _state.update { it.copy(loading = true, error = null, warnings = emptyList()) }
+            _state.update {
+                it.copy(loading = true, error = null, warnings = emptyList(), canTryAnyway = false)
+            }
 
             val model = repository.findById(modelId)
             if (model == null) {
@@ -227,13 +243,20 @@ class ChatViewModel(
                     hasNpuBackend = profile.hasNpuAccelerator,
                 )
             }
-            val plan = runCatching { route(model, profile) }.getOrElse { failure ->
+            val plan = runCatching { route(model, profile, tryAnyway) }.getOrElse { failure ->
                 _state.update { it.copy(loading = false, error = "Couldn't read the model header: ${failure.message}") }
                 return@launch
             }
             val contextLength = when (plan) {
                 is EnginePlan.Unsupported -> {
-                    _state.update { it.copy(loading = false, error = plan.error.message) }
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            error = plan.error.message,
+                            // A memory refusal is retryable with "Try anyway"; capability refusals are not.
+                            canTryAnyway = plan.error is RouterError.InsufficientMemory,
+                        )
+                    }
                     return@launch
                 }
                 is EnginePlan.Text -> plan.contextLength
@@ -273,6 +296,8 @@ class ChatViewModel(
                         loaded = true,
                         isVisionModel = plan is EnginePlan.Vision,
                         projectorLoaded = loaded.session.isProjectorLoaded,
+                        // Drives whether the Thinking toggle is offered (§5 D2).
+                        supportsThinking = loaded.session.supportsThinking,
                         warnings = plan.warnings.map { warning -> warning.code },
                         contextLength = effectiveContext,
                     )
@@ -313,6 +338,7 @@ class ChatViewModel(
                 loaded = false,
                 isVisionModel = false,
                 projectorLoaded = false,
+                supportsThinking = false,
                 generating = false,
                 contextLength = 0,
                 speakingMessageId = null,
@@ -373,7 +399,7 @@ class ChatViewModel(
     fun onRemoveAttachment(index: Int) =
         _state.update { it.copy(attachments = it.attachments.filterIndexed { i, _ -> i != index }) }
 
-    fun clearError() = _state.update { it.copy(error = null) }
+    fun clearError() = _state.update { it.copy(error = null, canTryAnyway = false) }
 
     // --- read aloud ------------------------------------------------------------------------------
 
@@ -607,6 +633,9 @@ class ChatViewModel(
             topK = sampler.topK,
             topP = sampler.topP,
             repeatPenalty = sampler.repeatPenalty,
+            // The model's own template decides what to do with this (§5 D2); a model without a
+            // thinking-aware template ignores it.
+            enableThinking = if (loaded.session.supportsThinking) sampler.thinking else null,
         )
 
         generateJob = viewModelScope.launch {
@@ -700,7 +729,7 @@ class ChatViewModel(
      * histogram is persisted, so the header is re-parsed here for the authoritative architecture,
      * context length and `clip.*` facts.
      */
-    private suspend fun route(model: LocalModel, profile: DeviceProfile): EnginePlan {
+    private suspend fun route(model: LocalModel, profile: DeviceProfile, tryAnyway: Boolean): EnginePlan {
         val lmInfo = parseInfo(model.files.firstOrNull { it.role != FileRole.PROJECTOR }?.localPath)
         val projector = model.projectorModelId?.let { repository.findById(it) }
         val projectorInfo = projector?.files?.firstOrNull()?.localPath?.let { parseInfo(it) }
@@ -712,6 +741,7 @@ class ChatViewModel(
                 projector = projector,
                 projectorInfo = projectorInfo,
             ),
+            tryAnyway = tryAnyway,
         )
     }
 

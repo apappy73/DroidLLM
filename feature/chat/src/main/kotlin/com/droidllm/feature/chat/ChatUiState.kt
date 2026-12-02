@@ -56,6 +56,12 @@ data class SamplerSettings(
     val topK: Int = 40,
     val topP: Float = 0.95f,
     val repeatPenalty: Float = 1.0f,
+    /**
+     * Whether a reasoning model should think before answering (`docs/08-improvement-plan.md` §5 D2).
+     * Only shown on models whose template honours it ([ChatUiState.supportsThinking]); thinking on is
+     * the template's own default.
+     */
+    val thinking: Boolean = true,
 )
 
 /**
@@ -74,9 +80,19 @@ data class ChatUiState(
     /** The loaded plan is a vision plan, so the vision controls are shown. */
     val isVisionModel: Boolean = false,
     val projectorLoaded: Boolean = false,
+    /**
+     * Whether the loaded model's template honours `enable_thinking`, so the Thinking toggle is worth
+     * showing (`docs/08-improvement-plan.md` §5 D2). False while nothing is loaded.
+     */
+    val supportsThinking: Boolean = false,
     /** Router warning codes carried by the loaded plan (`docs/02-router.md` §5). */
     val warnings: List<String> = emptyList(),
     val error: String? = null,
+    /**
+     * Whether [error] is the router's memory refusal, so the banner can offer a "Try anyway" retry
+     * that bypasses the (uncalibrated) memory gate (`docs/08-improvement-plan.md` §5 D4).
+     */
+    val canTryAnyway: Boolean = false,
     val messages: List<ChatMessage> = emptyList(),
     val input: String = "",
     /**

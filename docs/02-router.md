@@ -109,10 +109,13 @@ sealed interface EnginePlan {
 }
 ```
 
-> **Implemented** as `ModelRouter.route(RouteRequest)` in `:core:model`, with `RouterError` carrying
-> the §5 codes and copy, and `MemoryEstimator` holding the §5-[04](./04-engine-api.md) constants. The
-> router only gates **vision** on memory (per the §2 tree); a text plan's estimate is surfaced by the
-> model-detail view ([04 §5](./04-engine-api.md)) and enforced at load time.
+> **Implemented** as `ModelRouter.route(RouteRequest, tryAnyway = false)` in `:core:model`, with
+> `RouterError` carrying the §5 codes and copy, and `MemoryEstimator` holding the §5-[04](./04-engine-api.md)
+> constants. The router only gates **vision** on memory (per the §2 tree); a text plan's estimate is
+> surfaced by the model-detail view ([04 §5](./04-engine-api.md)) and enforced at load time. Because that
+> estimate is uncalibrated, `tryAnyway = true` plans the smallest context instead of returning
+> `E_INSUFFICIENT_MEMORY`, backing the chat banner's **Try anyway** button
+> (`docs/08-improvement-plan.md` §5 D4); capability refusals are never bypassed.
 
 ## 5. Failure catalog
 

@@ -69,9 +69,9 @@ class TextEngine internal constructor(
         // The stored locations are content URIs, whose files the app's uid cannot open; the locator
         // opens them so the native loader can read from the descriptors (docs/00-architecture.md §3).
         val opened = locator.resolve(files.paths)
-        val handle = try {
+        val (handle, supportsThinking) = try {
             withContext(decodeDispatcher) {
-                native.loadModel(
+                val loaded = native.loadModel(
                     paths = opened.paths,
                     descriptors = opened.descriptors,
                     contextLength = params.contextLength,
@@ -81,6 +81,13 @@ class TextEngine internal constructor(
                     kvTypeK = params.kvTypeK.nativeCode(),
                     kvTypeV = params.kvTypeV.nativeCode(),
                 )
+                // The template check is a native call too, so it stays on the decode thread (§7) and
+                // is primed before the session is handed out (docs/08-improvement-plan.md §5 D2).
+                loaded to if (isLoadFailure(loaded)) {
+                    false
+                } else {
+                    native.supportsThinking(loaded, chatTemplate)
+                }
             }
         } catch (failure: Throwable) {
             opened.close()
@@ -90,7 +97,10 @@ class TextEngine internal constructor(
             opened.close()
             throw EngineException(loadErrorFor(native, handle))
         }
-        return LoadedModel(TextSession(native, handle, chatTemplate, opened), plan)
+        return LoadedModel(
+            TextSession(native, handle, chatTemplate, supportsThinking, opened),
+            plan,
+        )
     }
 
     override fun generate(
@@ -115,6 +125,7 @@ class TextEngine internal constructor(
                 roles = roles,
                 contents = contents,
                 chatTemplate = textSession.chatTemplate,
+                enableThinking = params.enableThinking.thinkingNativeCode(),
                 // No cap from here: generation ends on EOS, a stop string, the caller's cancel,
                 // or the context window filling up.
                 maxTokens = -1,
@@ -280,6 +291,7 @@ internal fun streamGeneration(
 internal fun loadErrorFor(native: NativeEngine, handle: Long): EngineError = when (handle) {
     LOAD_MODEL_NOT_FOUND -> EngineError.ModelNotFound
     LOAD_OUT_OF_MEMORY -> EngineError.OutOfMemory
+    LOAD_UNSUPPORTED_QUANTIZATION -> EngineError.UnsupportedQuantization
     LOAD_FAILED_MODEL -> EngineError.LoadFailedModel
     else -> EngineError.Unknown(native.lastError())
 }
@@ -307,6 +319,7 @@ internal class TextSession(
     private val native: NativeEngine,
     handle: Long,
     val chatTemplate: String?,
+    override val supportsThinking: Boolean,
     private val files: ResolvedFiles,
 ) : Session {
 

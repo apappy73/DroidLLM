@@ -150,12 +150,14 @@ contextLength        (nullable)
 acceleration         (nullable: AUTO|GPU|NPU|CPU)
 gpuLayers            (nullable)
 experimentalVulkan   (nullable, "off" when null)
+kvCache              (nullable: F16|Q8_0|PQ2_0M, full-precision F16 when null)
 
 app_settings              -- one row (id = 1)
 ------------
 id (PK, always 1)
 hfToken       (nullable)
 wifiOnly      (nullable, "off" when null)
+readAloud     (nullable, "off" when null)
 ```
 
 Notes:
@@ -173,13 +175,15 @@ Notes:
   drawer can list chats most-recently-active first. The shared `MessageRole` enum
   (`:core:model`) is stored by name. `ChatHistoryRepository` wraps the DAO and owns these
   bookkeeping rules, mirroring `LocalModelRepository`.
-- **Schema versions**: the database is at **v7**. `MIGRATION_1_2` adds `conversations` and
+- **Schema versions**: the database is at **v9**. `MIGRATION_1_2` adds `conversations` and
   `conversation_messages`; `MIGRATION_2_3` adds the single-row `runtime_settings`;
-  `MIGRATION_3_4` adds the single-row `app_settings` — all three create empty schema. The later three
-  each add a **nullable** column and never rewrite a row, so an upgrade never changes behaviour:
+  `MIGRATION_3_4` adds the single-row `app_settings` — all three create empty schema. Every later
+  migration adds a **nullable** column and never rewrites a row, so an upgrade never changes behaviour:
   `MIGRATION_4_5` adds `runtime_settings.acceleration` + `gpuLayers` (engine-default when null, A3),
-  `MIGRATION_5_6` adds `runtime_settings.experimentalVulkan` ("off" when null, A3), and
-  `MIGRATION_6_7` adds `app_settings.wifiOnly` ("off" when null, B9).
+  `MIGRATION_5_6` adds `runtime_settings.experimentalVulkan` ("off" when null, A3),
+  `MIGRATION_6_7` adds `app_settings.wifiOnly` ("off" when null, B9),
+  `MIGRATION_7_8` adds `app_settings.readAloud` ("off" when null, C1), and
+  `MIGRATION_8_9` adds `runtime_settings.kvCache` (full-precision F16 when null, D5).
 - **Runtime settings** holds one row (`id = 1`, `@Upsert`): the load-time knobs the runtime screen
   edits (`docs/06-ux-flows.md` §4). A `null` column means "engine default", so an empty table reads
   back as `RuntimeSettings()`; `RuntimeSettingsRepository` applies that fallback.
