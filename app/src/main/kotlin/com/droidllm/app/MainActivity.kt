@@ -30,6 +30,7 @@ import com.droidllm.feature.chat.ChatRoute
 import com.droidllm.feature.chat.ContextRoute
 import com.droidllm.feature.chat.RuntimeRoute
 import com.droidllm.feature.chat.rememberChatViewModel
+import com.droidllm.feature.library.AboutRoute
 import com.droidllm.feature.library.ModelRepositoryRoute
 import com.droidllm.feature.library.SettingsRoute
 import com.droidllm.feature.library.StorageManagerRoute
@@ -128,6 +129,7 @@ private fun DroidLlmNav(container: AppContainer) {
                 onOpenContext = { navController.navigate(Destination.CONTEXT) },
                 onOpenRepository = { navController.navigate(Destination.REPOSITORY) },
                 onOpenSettings = { navController.navigate(Destination.SETTINGS) },
+                onOpenAbout = { navController.navigate(Destination.ABOUT) },
             )
         }
         composable(Destination.RUNTIME) {
@@ -161,7 +163,14 @@ private fun DroidLlmNav(container: AppContainer) {
             )
         }
         composable(Destination.SETTINGS) {
-            SettingsRoute(viewModel = library, onBack = { navController.popBackStack() })
+            SettingsRoute(
+                viewModel = library,
+                onBack = { navController.popBackStack() },
+                onOpenAbout = { navController.navigate(Destination.ABOUT) },
+            )
+        }
+        composable(Destination.ABOUT) {
+            AboutRoute(onBack = { navController.popBackStack() })
         }
     }
 }
@@ -173,4 +182,5 @@ private object Destination {
     const val REPOSITORY = "repository"
     const val STORAGE = "storage"
     const val SETTINGS = "settings"
+    const val ABOUT = "about"
 }

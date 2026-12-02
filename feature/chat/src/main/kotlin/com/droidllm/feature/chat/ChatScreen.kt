@@ -138,6 +138,7 @@ fun ChatRoute(
     onOpenContext: () -> Unit,
     onOpenRepository: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
@@ -146,6 +147,7 @@ fun ChatRoute(
         onModelSelected = viewModel::onModelSelected,
         onOpenRepository = onOpenRepository,
         onOpenSettings = onOpenSettings,
+        onOpenAbout = onOpenAbout,
         onUnload = viewModel::unload,
         onUnloadProjector = viewModel::unloadProjector,
         onImageMaxTokensChange = viewModel::onImageMaxTokensChange,
@@ -180,6 +182,7 @@ fun ChatScreen(
     onModelSelected: (Long) -> Unit,
     onOpenRepository: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
     onUnload: () -> Unit,
     onUnloadProjector: () -> Unit,
     onImageMaxTokensChange: (Int?) -> Unit,
@@ -246,6 +249,10 @@ fun ChatScreen(
                 onOpenSettings = {
                     onHistoryOpenChange(false)
                     onOpenSettings()
+                },
+                onOpenAbout = {
+                    onHistoryOpenChange(false)
+                    onOpenAbout()
                 },
                 onOpenRuntime = {
                     onHistoryOpenChange(false)
@@ -537,6 +544,7 @@ private fun HistoryDrawer(
     onDeleteConversation: (Long) -> Unit,
     onOpenRepository: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
     onOpenRuntime: () -> Unit,
     onOpenContext: () -> Unit,
     onOpenSampling: () -> Unit,
@@ -692,6 +700,11 @@ private fun HistoryDrawer(
                         "Settings",
                         "Hugging Face access token",
                         onOpenSettings,
+                    )
+                    DrawerAction(
+                        "About",
+                        "Version, device and libraries",
+                        onOpenAbout,
                     )
                     if (state.loaded) DrawerAction("Unload model", null, onUnload)
                     Spacer(modifier = Modifier.height(12.dp))
