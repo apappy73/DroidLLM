@@ -203,6 +203,32 @@ class GgufParserTest {
     }
 
     @Test
+    fun `reads the projector family from the vision key when the legacy key is absent`() {
+        // Mixed-modality projectors (LFM3-VL) omit `clip.projector_type` and carry the family under
+        // `clip.vision.projector_type` instead (docs/01-gguf-parser.md §10.4).
+        val info = parse(
+            GgufBuilder()
+                .stringKv("general.architecture", "clip")
+                .stringKv("clip.vision.projector_type", "lfm3vl")
+                .boolKv("clip.has_vision_encoder", true)
+                .build()
+        )
+        assertEquals("lfm3vl", info.projector?.projectorType)
+    }
+
+    @Test
+    fun `prefers the legacy projector key over the modality-specific one`() {
+        val info = parse(
+            GgufBuilder()
+                .stringKv("general.architecture", "clip")
+                .stringKv("clip.projector_type", "qwen3vl_merger")
+                .stringKv("clip.vision.projector_type", "lfm3vl")
+                .build()
+        )
+        assertEquals("qwen3vl_merger", info.projector?.projectorType)
+    }
+
+    @Test
     fun `flags an audio-only projector for the router to refuse`() {
         val info = parse(
             GgufBuilder()

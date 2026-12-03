@@ -1,0 +1,845 @@
+diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
+index e2d6837..ce7197c 100644
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -135,6 +135,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
+     { LLM_ARCH_OPENAI_MOE,       "gpt-oss"          },
+     { LLM_ARCH_LFM2,             "lfm2"             },
+     { LLM_ARCH_LFM2MOE,          "lfm2moe"          },
++    { LLM_ARCH_LFM3,             "lfm3"             },
+     { LLM_ARCH_DREAM,            "dream"            },
+     { LLM_ARCH_SMALLTHINKER,     "smallthinker"     },
+     { LLM_ARCH_LLADA,            "llada"            },
+@@ -1318,6 +1319,7 @@ bool llm_arch_is_hybrid(const llm_arch & arch) {
+         case LLM_ARCH_GRANITE_HYBRID:
+         case LLM_ARCH_LFM2:
+         case LLM_ARCH_LFM2MOE:
++        case LLM_ARCH_LFM3:
+         case LLM_ARCH_NEMOTRON_H:
+         case LLM_ARCH_NEMOTRON_H_MOE:
+         case LLM_ARCH_QWEN3NEXT:
+@@ -1362,6 +1364,7 @@ bool llm_arch_supports_rs_rollback(const llm_arch & arch) {
+         case LLM_ARCH_NEMOTRON_H_MOE:
+         case LLM_ARCH_LFM2:
+         case LLM_ARCH_LFM2MOE:
++        case LLM_ARCH_LFM3:
+         case LLM_ARCH_BAILINGMOE3:
+             return true;
+         default:
+@@ -1408,6 +1411,7 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
+         case LLM_ARCH_NEMOTRON_H:
+         case LLM_ARCH_NEMOTRON_H_MOE:
+         case LLM_ARCH_GRANITE_HYBRID:
++        case LLM_ARCH_LFM3:
+         case LLM_ARCH_MINIMAX_01:
+         case LLM_ARCH_MINIMAX_M2:
+         case LLM_ARCH_MINIMAX_M3:
+diff --git a/src/llama-arch.h b/src/llama-arch.h
+index 4c761c6..dbba386 100644
+--- a/src/llama-arch.h
++++ b/src/llama-arch.h
+@@ -140,6 +140,7 @@ enum llm_arch {
+     LLM_ARCH_OPENAI_MOE,
+     LLM_ARCH_LFM2,
+     LLM_ARCH_LFM2MOE,
++    LLM_ARCH_LFM3,
+     LLM_ARCH_DREAM,
+     LLM_ARCH_SMALLTHINKER,
+     LLM_ARCH_LLADA,
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index fb0213e..c210660 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -316,6 +316,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
+             return new llama_model_lfm2(params);
+         case LLM_ARCH_LFM2MOE:
+             return new llama_model_lfm2moe(params);
++        case LLM_ARCH_LFM3:
++            return new llama_model_lfm3(params);
+         case LLM_ARCH_SMALLTHINKER:
+             return new llama_model_smallthinker(params);
+         case LLM_ARCH_GROVEMOE:
+@@ -3662,6 +3664,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
+         case LLM_ARCH_HY_V3:
+         case LLM_ARCH_LFM2:
+         case LLM_ARCH_LFM2MOE:
++        case LLM_ARCH_LFM3:
+         case LLM_ARCH_SMALLTHINKER:
+         case LLM_ARCH_SEED_OSS:
+         case LLM_ARCH_GROVEMOE:
+diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
+index c8e3bd9..e2d0f70 100644
+--- a/src/llama-quant.cpp
++++ b/src/llama-quant.cpp
+@@ -342,6 +342,9 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
+     quantize &= name.find("ssm_conv1d") == std::string::npos;
+     quantize &= name.find("shortconv.conv.weight") == std::string::npos;
+ 
++    // do not quantize LFM3-VL's depthwise conv kernels, CONV_2D_DW takes F32 kernels
++    quantize &= name.find("conv2d_spatial.weight") == std::string::npos;
++
+     // do not quantize MiniMax's indexer projection weights, they are tiny
+     quantize &= name.find("indexer.k_proj.weight") == std::string::npos;
+     quantize &= name.find("indexer.q_proj.weight") == std::string::npos;
+diff --git a/src/models/lfm3.cpp b/src/models/lfm3.cpp
+new file mode 100644
+index 0000000..77eabc4
+--- /dev/null
++++ b/src/models/lfm3.cpp
+@@ -0,0 +1,197 @@
++#include "models.h"
++#include "../llama-memory-hybrid-iswa.h"
++
++void llama_model_lfm3::load_arch_hparams(llama_model_loader & ml) {
++    ml.get_key(LLM_KV_SHORTCONV_L_CACHE,           hparams.n_shortconv_l_cache);
++    ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
++
++    for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
++        hparams.is_recr_impl[il] = hparams.n_head_kv(il) == 0;
++    }
++
++    // LFM3 always mixes full and sliding window attention layers
++    ml.get_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, hparams.is_swa_impl);
++    if (!hparams.is_swa_any()) {
++        throw std::runtime_error("LFM3 requires sliding window attention layers");
++    }
++    hparams.swa_type = LLAMA_SWA_TYPE_STANDARD;
++    ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa);
++
++    ml.get_key(LLM_KV_ROPE_FREQ_BASE_SWA, hparams.rope_freq_base_train_swa);
++
++    switch (hparams.n_ff()) {
++        case 7680: type = LLM_TYPE_1_7B; break;
++        default:   type = LLM_TYPE_UNKNOWN;
++    }
++}
++
++void llama_model_lfm3::load_arch_tensors(llama_model_loader &) {
++    LLAMA_LOAD_LOCALS;
++
++    tok_embd    = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD,  "weight"), {n_embd, n_vocab}, 0);
++    output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, 0);
++    output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), {n_embd, n_vocab}, TENSOR_NOT_REQUIRED);
++    if (output == NULL) {
++        output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED);
++    }
++
++    int rope_freqs_flag = 0;
++
++    for (int i = 0; i < n_layer; ++i) {
++        auto & layer = layers[i];
++
++        layer.attn_norm      = create_tensor(tn(LLM_TENSOR_ATTN_NORM,      "weight", i), {n_embd}, 0);
++        layer.ffn_norm       = create_tensor(tn(LLM_TENSOR_FFN_NORM,       "weight", i), {n_embd}, 0);
++        // absent when use_sandwich_norm is false
++        layer.attn_post_norm = create_tensor(tn(LLM_TENSOR_ATTN_POST_NORM, "weight", i), {n_embd}, TENSOR_NOT_REQUIRED);
++        layer.ffn_post_norm  = create_tensor(tn(LLM_TENSOR_FFN_POST_NORM,  "weight", i), {n_embd}, TENSOR_NOT_REQUIRED);
++        if ((layer.attn_post_norm == nullptr) != (layer.ffn_post_norm == nullptr)) {
++            throw std::runtime_error("LFM3 requires both post norms or neither");
++        }
++
++        layer.ffn_gate = create_tensor(tn(LLM_TENSOR_FFN_GATE, "weight", i), {n_embd,   n_ff}, 0);
++        layer.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", i), {  n_ff, n_embd}, 0);
++        layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd,   n_ff}, 0);
++
++        if (!hparams.is_recr(i)) {
++            // note: n_embd_head_k * n_head may differ from n_embd
++            const int64_t n_embd_q = n_embd_head_k * n_head;
++            const int64_t n_embd_k = hparams.n_embd_k_gqa(i);
++            const int64_t n_embd_v = hparams.n_embd_v_gqa(i);
++            if (n_embd_k != n_embd_v) {
++                throw std::runtime_error("LFM3 requires equal key and value sizes");
++            }
++
++            layer.attn_q_norm = create_tensor(tn(LLM_TENSOR_ATTN_Q_NORM, "weight", i), {n_embd_head_k}, 0);
++            layer.attn_k_norm = create_tensor(tn(LLM_TENSOR_ATTN_K_NORM, "weight", i), {n_embd_head_k}, 0);
++
++            create_tensor_qkv(layer, i, n_embd, n_embd_q, n_embd_k, n_embd_v, 0);
++
++            layer.wo = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", i), {n_embd_q, n_embd}, 0);
++
++            layer.wqkv_gate = create_tensor(tn(LLM_TENSOR_ATTN_GATE, "weight", i), {n_embd, n_head}, 0);
++
++            if (!hparams.is_swa(i)) {
++                layer.rope_freqs = create_tensor(tn(LLM_TENSOR_ROPE_FREQS, "weight", i), {n_embd_head_k / 2}, rope_freqs_flag);
++                rope_freqs_flag = TENSOR_DUPLICATED;
++            }
++        } else {
++            layer.shortconv.conv     = create_tensor(tn(LLM_TENSOR_SHORTCONV_CONV,    "weight", i), {hparams.n_shortconv_l_cache, n_embd}, 0);
++            layer.shortconv.in_proj  = create_tensor(tn(LLM_TENSOR_SHORTCONV_INPROJ,  "weight", i), {n_embd, 3 * n_embd}, 0);
++            layer.shortconv.out_proj = create_tensor(tn(LLM_TENSOR_SHORTCONV_OUTPROJ, "weight", i), {n_embd, n_embd}, 0);
++        }
++    }
++}
++
++std::unique_ptr<llm_graph_context> llama_model_lfm3::build_arch_graph(const llm_graph_params & params) const {
++    return std::make_unique<graph>(*this, params);
++}
++
++llama_model_lfm3::graph::graph(const llama_model & model, const llm_graph_params & params) :
++    llm_build_lfm_base(params) {
++    auto build_attn_block = [&model, this](ggml_tensor *                  cur_in,
++                                           ggml_tensor *                  inp_pos,
++                                           llm_graph_input_attn_kv_iswa * inp_attn,
++                                           int                            il) -> ggml_tensor * {
++        const int64_t n_embd_head = hparams.n_embd_head_k(il);
++        const int64_t n_head_il   = hparams.n_head(il);
++        const int64_t n_head_kv   = hparams.n_head_kv(il);
++
++        const int     n_rot_l      = hparams.n_rot(il);
++        const float   freq_base_l  = model.get_rope_freq_base (cparams, il);
++        const float   freq_scale_l = model.get_rope_freq_scale(cparams, il);
++
++        ggml_tensor * rope_factors = hparams.is_swa(il) ? nullptr : model.layers[il].rope_freqs;
++
++        auto [q, k, v] = build_qkv(model.layers[il], cur_in, n_embd_head, n_head_il, n_head_kv, il);
++
++        q = build_norm(q, model.layers[il].attn_q_norm, NULL, LLM_NORM_RMS, il);
++        cb(q, "model.layers.{}.self_attn.q_layernorm", il);
++        k = build_norm(k, model.layers[il].attn_k_norm, NULL, LLM_NORM_RMS, il);
++        cb(k, "model.layers.{}.self_attn.k_layernorm", il);
++
++        q = ggml_rope_ext(ctx0, q, inp_pos, rope_factors, n_rot_l, rope_type, n_ctx_orig,
++                          freq_base_l, freq_scale_l, ext_factor, attn_factor, beta_fast, beta_slow);
++        k = ggml_rope_ext(ctx0, k, inp_pos, rope_factors, n_rot_l, rope_type, n_ctx_orig,
++                          freq_base_l, freq_scale_l, ext_factor, attn_factor, beta_fast, beta_slow);
++
++        ggml_tensor * attn_out = build_attn(inp_attn,
++                NULL, NULL, NULL,
++                q, k, v, nullptr, nullptr, nullptr, 1.0f / sqrtf(float(n_embd_head)), il);
++        cb(attn_out, "attn_out", il);
++
++        ggml_tensor * gate = build_lora_mm(model.layers[il].wqkv_gate, cur_in);
++        gate = ggml_sigmoid(ctx0, gate);
++        cb(gate, "model.layers.{}.self_attn.gate", il);
++
++        ggml_tensor * attn_3d = ggml_reshape_3d(ctx0, attn_out, n_embd_head, n_head_il, n_tokens);
++        ggml_tensor * gate_3d = ggml_reshape_3d(ctx0, gate,     1,           n_head_il, n_tokens);
++        attn_3d = ggml_mul(ctx0, attn_3d, gate_3d);
++        attn_out = ggml_reshape_2d(ctx0, attn_3d, n_embd_head * n_head_il, n_tokens);
++
++        ggml_tensor * out = build_lora_mm(model.layers[il].wo, attn_out, model.layers[il].wo_s);
++        cb(out, "model.layers.{}.self_attn.out_proj", il);
++
++        return out;
++    };
++
++    ggml_tensor * cur = build_inp_embd(model.tok_embd);
++    cb(cur, "model.embed_tokens", -1);
++
++    ggml_build_forward_expand(gf, cur);
++
++    auto * inp_hybrid = build_inp_mem_hybrid_iswa();
++
++    ggml_tensor * inp_pos     = build_inp_pos();
++    ggml_tensor * inp_out_ids = build_inp_out_ids();
++
++    for (int il = 0; il < n_layer; ++il) {
++        auto * prev_cur = cur;
++
++        cur = build_norm(cur, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
++        cb(cur, "model.layers.{}.operator_norm", il);
++
++        if (hparams.is_recr(il)) {
++            const auto * mctx_recr = static_cast<const llama_memory_hybrid_iswa_context *>(mctx)->get_recr();
++            cur = build_lfm_shortconv(model, mctx_recr, inp_hybrid->get_recr(), cur, il);
++        } else {
++            cur = build_attn_block(cur, inp_pos, inp_hybrid->get_attn(), il);
++        }
++
++        if (model.layers[il].attn_post_norm) {
++            cur = build_norm(cur, model.layers[il].attn_post_norm, NULL, LLM_NORM_RMS, il);
++            cb(cur, "model.layers.{}.post_operator_norm", il);
++        }
++
++        if (il == n_layer - 1 && inp_out_ids) {
++            cur      = ggml_get_rows(ctx0, cur, inp_out_ids);
++            prev_cur = ggml_get_rows(ctx0, prev_cur, inp_out_ids);
++        }
++
++        cur = ggml_add(ctx0, prev_cur, cur);
++
++        auto * ffn_norm_out = build_norm(cur, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
++        cb(ffn_norm_out, "model.layers.{}.ffn_norm", il);
++
++        ggml_tensor * ffn_out = build_lfm_dense_ffn(model, ffn_norm_out, il);
++
++        if (model.layers[il].ffn_post_norm) {
++            ffn_out = build_norm(ffn_out, model.layers[il].ffn_post_norm, NULL, LLM_NORM_RMS, il);
++            cb(ffn_out, "model.layers.{}.post_ffn_norm", il);
++        }
++
++        cur = ggml_add(ctx0, cur, ffn_out);
++
++        cur = build_cvec(cur, il);
++        cb(cur, "l_out", il);
++    }
++
++    cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
++    cb(cur, "result_norm", -1);
++    res->t_embd = cur;
++
++    cur = build_lora_mm(model.output, cur, model.output_s);
++    cb(cur, "result_output", -1);
++
++    res->t_logits = cur;
++}
+diff --git a/src/models/models.h b/src/models/models.h
+index ca8ca17..e1db542 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -2451,6 +2451,19 @@ struct llama_model_lfm2moe : public llama_model_base {
+ };
+ 
+ 
++struct llama_model_lfm3 : public llama_model_base {
++    llama_model_lfm3(const struct llama_model_params & params) : llama_model_base(params) {}
++    void load_arch_hparams(llama_model_loader & ml) override;
++    void load_arch_tensors(llama_model_loader & ml) override;
++
++    struct graph : public llm_build_lfm_base {
++        graph(const llama_model & model, const llm_graph_params & params);
++    };
++
++    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
++};
++
++
+ struct llama_model_smallthinker : public llama_model_base {
+     llama_model_smallthinker(const struct llama_model_params & params) : llama_model_base(params) {}
+     void load_arch_hparams(llama_model_loader & ml) override;
+diff --git a/tools/mtmd/CMakeLists.txt b/tools/mtmd/CMakeLists.txt
+index 8ca4ae3..7c054c0 100644
+--- a/tools/mtmd/CMakeLists.txt
++++ b/tools/mtmd/CMakeLists.txt
+@@ -58,6 +58,7 @@ add_library(mtmd
+             models/sensenova-u1.cpp
+             models/minimax-m3.cpp
+             models/qwen3vl.cpp
++            models/lfm3vl.cpp
+             models/ling3vl.cpp
+             models/mimovl.cpp
+             models/qwen3a.cpp
+diff --git a/tools/mtmd/clip-impl.h b/tools/mtmd/clip-impl.h
+index 661f0c6..141954f 100644
+--- a/tools/mtmd/clip-impl.h
++++ b/tools/mtmd/clip-impl.h
+@@ -173,6 +173,12 @@
+ #define TN_DEEPSTACK_FC1   "v.deepstack.%d.fc1.%s"      // qwen3vl deepstack
+ #define TN_DEEPSTACK_FC2   "v.deepstack.%d.fc2.%s"      // qwen3vl deepstack
+ 
++// lfm3vl
++#define TN_LFM3VL_EMBEDDING_NORM   "%s.embedding_norm.%s"
++#define TN_LFM3VL_CONV2D_IN_PROJ   "%s.blk.%d.conv2d_in_proj.%s"
++#define TN_LFM3VL_CONV2D_SPATIAL   "%s.blk.%d.conv2d_spatial.%s"
++#define TN_LFM3VL_CONV2D_OUT_PROJ  "%s.blk.%d.conv2d_out_proj.%s"
++
+ // mimicpmv
+ #define TN_MINICPMV_POS_EMBD_K "resampler.pos_embed_k"
+ #define TN_MINICPMV_QUERY      "resampler.query"
+@@ -517,6 +523,7 @@ enum projector_type {
+     PROJECTOR_TYPE_MERALION,
+     PROJECTOR_TYPE_MUSIC_FLAMINGO,
+     PROJECTOR_TYPE_LFM2,
++    PROJECTOR_TYPE_LFM3VL,
+     PROJECTOR_TYPE_D1OMNI_V,
+     PROJECTOR_TYPE_KIMIVL,
+     PROJECTOR_TYPE_PADDLEOCR,
+@@ -595,6 +602,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
+     { PROJECTOR_TYPE_MERALION,          "meralion"},
+     { PROJECTOR_TYPE_MUSIC_FLAMINGO,    "musicflamingo"},
+     { PROJECTOR_TYPE_LFM2,              "lfm2"},
++    { PROJECTOR_TYPE_LFM3VL,            "lfm3vl"},
+     { PROJECTOR_TYPE_D1OMNI_V,          "d1omni_v"},
+     { PROJECTOR_TYPE_KIMIVL,            "kimivl"},
+     { PROJECTOR_TYPE_PADDLEOCR,         "paddleocr"},
+diff --git a/tools/mtmd/clip-model.h b/tools/mtmd/clip-model.h
+index 1f31984..2c5cf1f 100644
+--- a/tools/mtmd/clip-model.h
++++ b/tools/mtmd/clip-model.h
+@@ -325,6 +325,11 @@ struct clip_layer {
+     ggml_tensor * deepstack_fc2_w = nullptr;
+     ggml_tensor * deepstack_fc2_b = nullptr;
+ 
++    // lfm3vl conv layers
++    ggml_tensor * conv2d_in_proj_w  = nullptr;
++    ggml_tensor * conv2d_spatial_w  = nullptr; // may be nullptr
++    ggml_tensor * conv2d_out_proj_w = nullptr;
++
+     // sam rel_pos
+     ggml_tensor * rel_pos_w = nullptr;
+     ggml_tensor * rel_pos_h = nullptr;
+@@ -786,6 +791,9 @@ struct clip_model {
+     ggml_tensor * yasa_vision_pos_embed = nullptr;
+     std::vector<yasa2_stage> yasa_stages;
+ 
++    // lfm3vl
++    ggml_tensor * lfm3vl_embedding_norm_w = nullptr;
++
+     // pixtral, glm4v
+     ggml_tensor * token_embd_img_break = nullptr;
+ 
+diff --git a/tools/mtmd/clip.cpp b/tools/mtmd/clip.cpp
+index 204b16f..0ec65e4 100644
+--- a/tools/mtmd/clip.cpp
++++ b/tools/mtmd/clip.cpp
+@@ -1031,6 +1031,10 @@ static std::unique_ptr<clip_graph> clip_get_graph_builder(clip_ctx * ctx, const
+             {
+                 builder = std::make_unique<clip_graph_sensenova_u1>(ctx, img);
+             } break;
++        case PROJECTOR_TYPE_LFM3VL:
++            {
++                builder = std::make_unique<clip_graph_lfm3vl>(ctx, img);
++            } break;
+         case PROJECTOR_TYPE_LING3VL:
+             {
+                 builder = std::make_unique<clip_graph_ling3vl>(ctx, img);
+@@ -1876,6 +1880,39 @@ struct clip_model_loader {
+                         }
+                         hparams.set_warmup_n_tokens(16*16);
+                     } break;
++                case PROJECTOR_TYPE_LFM3VL:
++                    {
++                        std::string resize_algo;
++                        get_string(KEY_IMAGE_RESIZE_ALGO, resize_algo);
++                        // Lfm3VlImageProcessor resizes with torchvision
++                        if (resize_algo == "bilinear") {
++                            hparams.set_image_resize_algo(RESIZE_ALGO_BILINEAR, true);
++                        } else if (resize_algo == "bicubic") {
++                            hparams.set_image_resize_algo(RESIZE_ALGO_BICUBIC, true);
++                        } else {
++                            throw std::runtime_error(string_format("%s: unsupported image resize algo: %s\n", __func__, resize_algo.c_str()));
++                        }
++                        // smart_resize stretches to the aligned size, no letterbox
++                        hparams.image_resize_pad = PAD_NONE;
++                        get_u32(KEY_SPATIAL_MERGE_SIZE, hparams.n_merge);
++                        // token counts and the projector graph assume a 2x2 merge
++                        if (hparams.n_merge != 2) {
++                            throw std::runtime_error(string_format("%s: unsupported spatial_merge_size %d for lfm3vl, only 2 is supported\n", __func__, hparams.n_merge));
++                        }
++                        get_u32(string_format(KEY_N_HEAD_KV, "vision"), hparams.n_head_kv);
++                        hparams.rope_theta = 1000000.0f; // vision_rope_theta
++                        // HF processor size; the max is also capped at 4096 tokens as an OOM guard
++                        int min_pixels = 0;
++                        int max_pixels = 0;
++                        get_u32(KEY_IMAGE_MIN_PIXELS, min_pixels);
++                        get_u32(KEY_IMAGE_MAX_PIXELS, max_pixels);
++                        if (min_pixels <= 0 || max_pixels < min_pixels) {
++                            throw std::runtime_error(string_format("%s: invalid image min/max pixels %d/%d\n", __func__, min_pixels, max_pixels));
++                        }
++                        const int patch_area = hparams.patch_size * hparams.patch_size * hparams.n_merge * hparams.n_merge;
++                        hparams.set_limit_image_tokens(min_pixels / patch_area, std::min(4096, max_pixels / patch_area));
++                        hparams.set_warmup_n_tokens(46*46); // avoid OOM on warmup
++                    } break;
+                 case PROJECTOR_TYPE_MINIMAX_M3:
+                     {
+                         hparams.n_merge = 2; // spatial_merge_size
+@@ -2515,6 +2552,9 @@ struct clip_model_loader {
+ 
+         model.position_embeddings = get_tensor(string_format(TN_POS_EMBD, prefix), false);
+ 
++        // lfm3vl
++        model.lfm3vl_embedding_norm_w = get_tensor(string_format(TN_LFM3VL_EMBEDDING_NORM, prefix, "weight"), false);
++
+         const bool has_standard_layers = (
+             model.proj_type != PROJECTOR_TYPE_GEMMA3NV &&
+             model.proj_type != PROJECTOR_TYPE_QWEN3TTS_SPKENC &&
+@@ -2527,10 +2567,12 @@ struct clip_model_loader {
+         model.layers.resize(n_layers_to_load);
+         for (int il = 0; il < n_layers_to_load; ++il) {
+             auto & layer = model.layers[il];
++            // lfm3vl conv layers have no attention tensors
++            const bool o_w_required = model.proj_type != PROJECTOR_TYPE_LFM3VL;
+             layer.k_w    = get_tensor(string_format(TN_ATTN_K,      prefix, il, "weight"), false);
+             layer.q_w    = get_tensor(string_format(TN_ATTN_Q,      prefix, il, "weight"), false);
+             layer.v_w    = get_tensor(string_format(TN_ATTN_V,      prefix, il, "weight"), false);
+-            layer.o_w    = get_tensor(string_format(TN_ATTN_OUTPUT, prefix, il, "weight"));
++            layer.o_w    = get_tensor(string_format(TN_ATTN_OUTPUT, prefix, il, "weight"), o_w_required);
+             layer.qkv_w  = get_tensor(string_format(TN_ATTN_QKV,    prefix, il, "weight"), false);
+             layer.k_norm = get_tensor(string_format(TN_ATTN_K_NORM, prefix, il, "weight"), false);
+             layer.q_norm = get_tensor(string_format(TN_ATTN_Q_NORM, prefix, il, "weight"), false);
+@@ -2580,6 +2622,11 @@ struct clip_model_loader {
+                 model.n_deepstack_layers++;
+             }
+ 
++            // lfm3vl conv layers
++            layer.conv2d_in_proj_w  = get_tensor(string_format(TN_LFM3VL_CONV2D_IN_PROJ,  prefix, il, "weight"), false);
++            layer.conv2d_spatial_w  = get_tensor(string_format(TN_LFM3VL_CONV2D_SPATIAL,  prefix, il, "weight"), false);
++            layer.conv2d_out_proj_w = get_tensor(string_format(TN_LFM3VL_CONV2D_OUT_PROJ, prefix, il, "weight"), false);
++
+             // some models already exported with legacy (incorrect) naming which is quite messy, let's fix it here
+             // note: Qwen model converted from the old surgery script has n_ff = 0, so we cannot use n_ff to check!
+             bool is_ffn_swapped = (
+@@ -2764,6 +2811,24 @@ struct clip_model_loader {
+                     model.mm_1_w = get_tensor(string_format(TN_LLAVA_PROJ, 2, "weight"));
+                     model.mm_1_b = get_tensor(string_format(TN_LLAVA_PROJ, 2, "bias"));
+                 } break;
++            case PROJECTOR_TYPE_LFM3VL:
++                {
++                    model.mm_input_norm_w = get_tensor(TN_MM_INP_NORM);
++                    model.mm_input_norm_b = get_tensor(TN_MM_INP_NORM_B);
++                    model.mm_0_w = get_tensor(string_format(TN_LLAVA_PROJ, 0, "weight"));
++                    model.mm_0_b = get_tensor(string_format(TN_LLAVA_PROJ, 0, "bias"));
++                    model.mm_1_w = get_tensor(string_format(TN_LLAVA_PROJ, 2, "weight"));
++                    model.mm_1_b = get_tensor(string_format(TN_LLAVA_PROJ, 2, "bias"));
++                    // each layer must be either a conv block or a complete attention block
++                    for (size_t il = 0; il < model.layers.size(); ++il) {
++                        const auto & layer = model.layers[il];
++                        const bool is_conv = layer.conv2d_in_proj_w != nullptr;
++                        const bool is_attn = layer.q_w && layer.k_w && layer.v_w && layer.o_w;
++                        if (is_conv == is_attn) {
++                            throw std::runtime_error(string_format("%s: lfm3vl layer %zu is neither a complete conv nor a complete attention block\n", __func__, il));
++                        }
++                    }
++                } break;
+             case PROJECTOR_TYPE_LING3VL:
+                 {
+                     model.mm_input_norm_w = get_tensor(TN_MM_INP_NORM);        // merger.norm
+@@ -4452,6 +4517,7 @@ int clip_n_output_tokens_x(const clip_ctx * ctx, const clip_image_f32 * img) {
+         case PROJECTOR_TYPE_HUNYUANVL:
+         case PROJECTOR_TYPE_YOUTUVL:
+         case PROJECTOR_TYPE_MUSE_GLIMMER:
++        case PROJECTOR_TYPE_LFM3VL:
+             return (img->nx() / params.patch_size) / 2;
+         case PROJECTOR_TYPE_STEP3VL:
+         case PROJECTOR_TYPE_MINICPMV4_6:
+@@ -4484,6 +4550,7 @@ int clip_n_output_tokens_y(const clip_ctx * ctx, const clip_image_f32 * img) {
+         case PROJECTOR_TYPE_HUNYUANVL:
+         case PROJECTOR_TYPE_YOUTUVL:
+         case PROJECTOR_TYPE_MUSE_GLIMMER:
++        case PROJECTOR_TYPE_LFM3VL:
+             return (img->ny() / params.patch_size) / 2;
+         case PROJECTOR_TYPE_STEP3VL:
+         case PROJECTOR_TYPE_MINICPMV4_6:
+@@ -4571,6 +4638,7 @@ int clip_n_output_tokens(const clip_ctx * ctx, const clip_image_f32 * img) {
+         case PROJECTOR_TYPE_GLM5V:
+         case PROJECTOR_TYPE_YOUTUVL:
+         case PROJECTOR_TYPE_MUSE_GLIMMER:
++        case PROJECTOR_TYPE_LFM3VL:
+             {
+                 // dynamic size (2 conv, so double patch size)
+                 int x_patch = img->nx() / (params.patch_size * 2);
+@@ -5377,6 +5445,24 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
+                 set_input_i32("merger_ds_idx_2", m_ds_2);
+                 set_input_i32("merger_ds_idx_3", m_ds_3);
+             } break;
++        case PROJECTOR_TYPE_LFM3VL:
++            {
++                // patches in raster-scan order (no interleave before encoder layers)
++                const int pw = image_size_width  / patch_size;
++                const int ph = image_size_height / patch_size;
++                std::vector<int> positions(n_pos * 4);
++                int ptr = 0;
++                for (int y = 0; y < ph; y++) {
++                    for (int x = 0; x < pw; x++) {
++                        positions[                  ptr] = y;
++                        positions[    num_patches + ptr] = x;
++                        positions[2 * num_patches + ptr] = y;
++                        positions[3 * num_patches + ptr] = x;
++                        ptr++;
++                    }
++                }
++                set_input_i32("positions", positions);
++            } break;
+         case PROJECTOR_TYPE_QWEN2VL:
+         case PROJECTOR_TYPE_QWEN3VL:
+         case PROJECTOR_TYPE_LING3VL:
+@@ -6603,6 +6689,7 @@ int clip_n_mmproj_embd(const struct clip_ctx * ctx) {
+             return ctx->model.mm_2_w->ne[1];
+         case PROJECTOR_TYPE_QWEN2VL:
+         case PROJECTOR_TYPE_QWEN25VL:
++        case PROJECTOR_TYPE_LFM3VL:
+         case PROJECTOR_TYPE_EXAONE4_5:
+         case PROJECTOR_TYPE_JANUS_PRO:
+         case PROJECTOR_TYPE_YOUTUVL:
+diff --git a/tools/mtmd/models/lfm3vl.cpp b/tools/mtmd/models/lfm3vl.cpp
+new file mode 100644
+index 0000000..e8e455b
+--- /dev/null
++++ b/tools/mtmd/models/lfm3vl.cpp
+@@ -0,0 +1,182 @@
++#include "models.h"
++
++ggml_cgraph * clip_graph_lfm3vl::build() {
++    GGML_ASSERT(model.patch_embeddings_0 != nullptr);
++    GGML_ASSERT(model.lfm3vl_embedding_norm_w != nullptr);
++    GGML_ASSERT(model.class_embedding == nullptr);
++    GGML_ASSERT(n_batch == 1);
++
++    const int batch_size       = 1;
++    const int n_pos            = n_patches;
++    const int num_position_ids = n_pos * 4; // m-rope requires 4 dim per position
++
++    const norm_type norm_t = NORM_TYPE_RMS;
++
++    // 2D rope: pairs (j, j+n_dims); first d_head/4 pairs rotate by y, next d_head/4 by x
++    int mrope_sections[4] = {d_head/4, d_head/4, 0, 0};
++
++    ggml_tensor * inp_raw = build_inp_raw();
++
++    // one patchifier kernel per temporal slice: a still image fills both slices, so both kernels apply to it
++    ggml_tensor * inp = ggml_conv_2d(ctx0, model.patch_embeddings_0, inp_raw, patch_size, patch_size, 0, 0, 1, 1);
++    if (model.patch_embeddings_1) {
++        inp = ggml_add(ctx0, inp, ggml_conv_2d(ctx0, model.patch_embeddings_1, inp_raw, patch_size, patch_size, 0, 0, 1, 1));
++    }
++    inp = ggml_reshape_2d(ctx0, inp, n_pos, n_embd);
++    inp = ggml_cont(ctx0, ggml_transpose(ctx0, inp));
++    cb(inp, "patchifier_out", -1);
++
++    // the 2x2 interleave waits for the projector, the conv layers need raster-scan order
++    inp = build_norm(inp, model.lfm3vl_embedding_norm_w, nullptr, norm_t, eps, -1);
++    cb(inp, "embedding_norm", -1);
++
++    ggml_tensor * inpL = inp;
++
++    // position IDs for 2D RoPE (same format as Qwen3VL)
++    ggml_tensor * positions = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, num_position_ids);
++    ggml_set_name(positions, "positions");
++    ggml_set_input(positions);
++
++    const float rope_theta = hparams.rope_theta;
++
++    for (int il = 0; il < n_layer; il++) {
++        auto & layer = model.layers[il];
++
++        const bool is_conv_layer = (layer.conv2d_in_proj_w != nullptr);
++
++        ggml_tensor * cur = inpL;
++
++        cur = build_norm(cur, layer.ln_1_w, layer.ln_1_b, norm_t, eps, il);
++        cb(cur, "ln1", il);
++
++        if (is_conv_layer) {
++            ggml_tensor * proj = build_mm(layer.conv2d_in_proj_w, cur);
++            cb(proj, "conv_in_proj", il);
++
++            ggml_tensor * first  = ggml_view_2d(ctx0, proj, n_embd, n_pos,
++                proj->nb[1], 0);
++            ggml_tensor * middle = ggml_view_2d(ctx0, proj, n_embd, n_pos,
++                proj->nb[1], ggml_row_size(proj->type, n_embd));
++            ggml_tensor * third  = ggml_view_2d(ctx0, proj, n_embd, n_pos,
++                proj->nb[1], ggml_row_size(proj->type, 2 * n_embd));
++
++            ggml_tensor * gated = ggml_mul(ctx0, first, third);
++            cb(gated, "conv_gated", il);
++
++            ggml_tensor * conv_out;
++            if (layer.conv2d_spatial_w) {
++                ggml_tensor * gated_3d = ggml_reshape_4d(ctx0, gated,
++                    n_embd, n_patches_x, n_patches_y, batch_size);
++                ggml_tensor * gated_2d = ggml_cont(ctx0,
++                    ggml_permute(ctx0, gated_3d, 2, 0, 1, 3));
++                cb(gated_2d, "conv_gated_2d", il);
++
++                conv_out = ggml_conv_2d_dw_direct(ctx0, layer.conv2d_spatial_w, gated_2d,
++                    1, 1, 1, 1, 1, 1);
++                cb(conv_out, "conv_spatial", il);
++
++                conv_out = ggml_cont(ctx0,
++                    ggml_permute(ctx0, conv_out, 1, 2, 0, 3));
++                conv_out = ggml_reshape_2d(ctx0, conv_out, n_embd, n_pos);
++            } else {
++                conv_out = gated;
++            }
++
++            cur = ggml_mul(ctx0, middle, conv_out);
++            cb(cur, "conv_mul", il);
++
++            cur = build_mm(layer.conv2d_out_proj_w, cur);
++            cb(cur, "conv_out_proj", il);
++        } else {
++            ggml_tensor * Qcur = build_mm(layer.q_w, cur);
++            ggml_tensor * Kcur = build_mm(layer.k_w, cur);
++            ggml_tensor * Vcur = build_mm(layer.v_w, cur);
++
++            cb(Qcur, "Qcur", il);
++            cb(Kcur, "Kcur", il);
++            cb(Vcur, "Vcur", il);
++
++            Qcur = ggml_reshape_3d(ctx0, Qcur, d_head, n_head,    n_pos);
++            Kcur = ggml_reshape_3d(ctx0, Kcur, d_head, n_head_kv, n_pos);
++            Vcur = ggml_reshape_3d(ctx0, Vcur, d_head, n_head_kv, n_pos);
++
++            if (layer.q_norm) {
++                Qcur = build_norm(Qcur, layer.q_norm, nullptr, norm_t, eps, il);
++            }
++            if (layer.k_norm) {
++                Kcur = build_norm(Kcur, layer.k_norm, nullptr, norm_t, eps, il);
++            }
++
++            Qcur = ggml_rope_multi(
++                ctx0, Qcur, positions, nullptr,
++                d_head/2, mrope_sections, GGML_ROPE_TYPE_VISION,
++                32768, rope_theta, 1, 0, 1, 32, 1);
++            Kcur = ggml_rope_multi(
++                ctx0, Kcur, positions, nullptr,
++                d_head/2, mrope_sections, GGML_ROPE_TYPE_VISION,
++                32768, rope_theta, 1, 0, 1, 32, 1);
++
++            cb(Qcur, "Qcur_rope", il);
++            cb(Kcur, "Kcur_rope", il);
++
++            cur = build_attn(layer.o_w, layer.o_b,
++                Qcur, Kcur, Vcur, nullptr, kq_scale, il);
++            cb(cur, "attn_out", il);
++        }
++
++        cur = ggml_add(ctx0, cur, inpL);
++        inpL = cur;
++        cb(cur, "ffn_inp", il);
++
++        cur = build_norm(cur, layer.ln_2_w, layer.ln_2_b, norm_t, eps, il);
++        cb(cur, "ffn_inp_normed", il);
++
++        cur = build_ffn(cur,
++            layer.ff_up_w, layer.ff_up_b,
++            layer.ff_gate_w, layer.ff_gate_b,
++            layer.ff_down_w, layer.ff_down_b,
++            hparams.ffn_op, il);
++        cb(cur, "ffn_out", il);
++
++        cur = ggml_add(ctx0, inpL, cur);
++        cb(cur, "layer_out", il);
++
++        inpL = cur;
++    }
++
++    // no post-layernorm for LFM3-VL
++
++    ggml_tensor * embeddings = inpL;
++
++    // projector input LayerNorm, eps is projector_layer_norm_eps (not the encoder eps)
++    embeddings = build_norm(embeddings, model.mm_input_norm_w, model.mm_input_norm_b, NORM_TYPE_NORMAL, 1e-6f, -1);
++    cb(embeddings, "proj_input_norm", -1);
++
++    // 2x2 patch interleave (same as Qwen3VL) so the reshape below merges spatial 2x2 blocks
++    {
++        embeddings = ggml_cont_4d(
++            ctx0, embeddings,
++            n_embd * 2, n_patches_x / 2, n_patches_y, batch_size);
++        embeddings = ggml_reshape_4d(
++            ctx0, embeddings,
++            n_embd * 2, n_patches_x / 2, 2, batch_size * (n_patches_y / 2));
++        embeddings = ggml_permute(ctx0, embeddings, 0, 2, 1, 3);
++        embeddings = ggml_cont_3d(
++            ctx0, embeddings,
++            n_embd, n_patches_x * n_patches_y, batch_size);
++    }
++    cb(embeddings, "proj_interleaved", -1);
++
++    embeddings = ggml_reshape_3d(ctx0, embeddings, n_embd * 4, n_pos / 4, batch_size);
++
++    // projector MLP: linear_1 -> GELU (erf, as HF "gelu") -> linear_2
++    embeddings = build_ffn(embeddings,
++        model.mm_0_w, model.mm_0_b,
++        nullptr, nullptr,
++        model.mm_1_w, model.mm_1_b,
++        ffn_op_type::FFN_GELU_ERF, -1);
++
++    ggml_build_forward_expand(gf, embeddings);
++
++    return gf;
++}
+diff --git a/tools/mtmd/models/models.h b/tools/mtmd/models/models.h
+index 3b34548..ba5769c 100644
+--- a/tools/mtmd/models/models.h
++++ b/tools/mtmd/models/models.h
+@@ -54,6 +54,11 @@ struct clip_graph_sensenova_u1 : clip_graph {
+     ggml_cgraph * build() override;
+ };
+ 
++struct clip_graph_lfm3vl : clip_graph {
++    clip_graph_lfm3vl(clip_ctx * ctx, const clip_image_f32 & img) : clip_graph(ctx, img) {}
++    ggml_cgraph * build() override;
++};
++
+ struct clip_graph_ling3vl : clip_graph_qwen3vl {
+     clip_graph_ling3vl(clip_ctx * ctx, const clip_image_f32 & img) : clip_graph_qwen3vl(ctx, img) {}
+     ggml_cgraph * build() override;
+diff --git a/tools/mtmd/mtmd-image.cpp b/tools/mtmd/mtmd-image.cpp
+index 551ea0c..ffa483b 100644
+--- a/tools/mtmd/mtmd-image.cpp
++++ b/tools/mtmd/mtmd-image.cpp
+@@ -809,8 +809,7 @@ clip_image_size mtmd_image_preprocessor_dyn_size::get_target_size(const clip_hpa
+ 
+ mtmd_image_preproc_out mtmd_image_preprocessor_dyn_size::preprocess(const clip_image_u8 & img) const {
+     clip_image_u8 resized_image;
+-    const clip_image_size target_size = get_target_size(hparams, img.get_size());
+-    img_tool::resize(img, resized_image, target_size,
++    img_tool::resize(img, resized_image, target_size(img.get_size()),
+                         hparams.image_resize_algo,
+                         hparams.image_resize_pad,
+                         hparams.image_pad_color);
+@@ -819,6 +818,34 @@ mtmd_image_preproc_out mtmd_image_preprocessor_dyn_size::preprocess(const clip_i
+     return output;
+ }
+ 
++//
++// mtmd_image_preprocessor_lfm3vl
++//
++
++// rounds before the pixel checks (an edge may round to 0) and computes in double, as transformers does
++clip_image_size mtmd_image_preprocessor_lfm3vl::smart_resize(int width, int height, int factor, int64_t min_pixels, int64_t max_pixels) {
++    const double h = height;
++    const double w = width;
++    int h_bar = static_cast<int>(std::nearbyint(h / factor)) * factor;
++    int w_bar = static_cast<int>(std::nearbyint(w / factor)) * factor;
++    if (static_cast<int64_t>(h_bar) * w_bar > max_pixels) {
++        const double beta = std::sqrt(h * w / max_pixels);
++        h_bar = static_cast<int>(std::floor(h / beta / factor)) * factor;
++        w_bar = static_cast<int>(std::floor(w / beta / factor)) * factor;
++    } else if (static_cast<int64_t>(h_bar) * w_bar < min_pixels) {
++        const double beta = std::sqrt(min_pixels / (h * w));
++        h_bar = static_cast<int>(std::ceil(h * beta / factor)) * factor;
++        w_bar = static_cast<int>(std::ceil(w * beta / factor)) * factor;
++    }
++
++    return {std::max(factor, w_bar), std::max(factor, h_bar)};
++}
++
++clip_image_size mtmd_image_preprocessor_lfm3vl::target_size(const clip_image_size & original_size) const {
++    return smart_resize(original_size.width, original_size.height, hparams.patch_size * hparams.n_merge,
++                        hparams.image_min_pixels, hparams.image_max_pixels);
++}
++
+ //
+ // mtmd_image_preprocessor_glm5v
+ //
+diff --git a/tools/mtmd/mtmd-image.h b/tools/mtmd/mtmd-image.h
+index 40d5b59..0e97a37 100644
+--- a/tools/mtmd/mtmd-image.h
++++ b/tools/mtmd/mtmd-image.h
+@@ -135,6 +135,15 @@ struct mtmd_image_preprocessor_dyn_size : mtmd_image_preprocessor {
+     mtmd_image_preprocessor_dyn_size(const clip_ctx * ctx) : mtmd_image_preprocessor(ctx) {}
+     static clip_image_size get_target_size(const clip_hparams & hparams, const clip_image_size & original_size);
+     mtmd_image_preproc_out preprocess(const clip_image_u8 & img) const override;
++    virtual clip_image_size target_size(const clip_image_size & original_size) const { return get_target_size(hparams, original_size); }
++};
++
++// LFM3-VL, same as dyn_size but sized exactly as the transformers Qwen2-VL smart_resize
++struct mtmd_image_preprocessor_lfm3vl : mtmd_image_preprocessor_dyn_size {
++    mtmd_image_preprocessor_lfm3vl(const clip_ctx * ctx) : mtmd_image_preprocessor_dyn_size(ctx) {}
++    clip_image_size target_size(const clip_image_size & original_size) const override;
++
++    static clip_image_size smart_resize(int width, int height, int factor, int64_t min_pixels, int64_t max_pixels);
+ };
+ 
+ // GLM 5.3 flash, similar to dyn_size, but each edge is aligned up to patch_size*n_merge, and max budget is met by a search over the height with the width scaled proportionally
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index df32b8f..37d5eb2 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -772,6 +772,13 @@ struct mtmd_context {
+                     img_end = "<|image_end|>";
+                     image_preproc = std::make_unique<mtmd_image_preprocessor_muse_glimmer>(ctx_v);
+                 } break;
++            case PROJECTOR_TYPE_LFM3VL:
++                {
++                    // <|vision_start|> ... (image embeddings) ... <|vision_end|>
++                    img_beg = "<|vision_start|>";
++                    img_end = "<|vision_end|>";
++                    image_preproc = std::make_unique<mtmd_image_preprocessor_lfm3vl>(ctx_v);
++                } break;
+             case PROJECTOR_TYPE_YOUTUVL:
+                 {
+                     // <|vision_start|> ... (image embeddings) ... <|vision_end|>

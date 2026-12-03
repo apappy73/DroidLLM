@@ -66,15 +66,21 @@ The gate is a single table lookup; widening v1 later = adding rows (no engine ch
 
 | `clip.projector_type` | Compatible LM `general.architecture` | v1 |
 |---|---|---|
-| `qwen3vl_merger` | `qwen35` | ✅ **device-verified** (spike §11.5 C1–C3) |
-| `qwen2vl_merger` | `qwen2vl`, `qwen2.5vl` | ✅ (planned; fixture `[stub]`) |
+| `qwen3vl_merger` | `qwen35`, `qwen3vl` | ✅ **device-verified** (Bonsai `qwen35`, spike §11.5 C1–C3); `qwen3vl` string captured from a real Qwen3-VL file |
+| `qwen2.5vl_merger` | `qwen2vl` | ✅ (strings captured from a real Qwen2.5-VL file; not yet run end-to-end) |
+| `qwen2vl_merger` | `qwen2vl`, `qwen2.5vl` | ✅ (legacy row, kept for older Qwen2-VL files) |
 | `gemma3` | `gemma3` | ✅ (planned; fixture `[stub]`) |
+| `lfm3vl` | `lfm3` | ✅ **device-verified** (Liquid-Fusion-VL-2B LM + mmproj) |
 | *(any other)* | — | ❌ refused with `E_PROJECTOR_TYPE_UNSUPPORTED` |
 
-> `qwen3vl_merger` is the only family exercised end-to-end on a device (the PrismML Bonsai release's
-> actual `mmproj`); the other two are allowlisted but still need their fixtures. Verify the exact LM
-> architecture strings (`qwen2vl` vs `qwen25vl`, etc.) and how `mtmd` names each projector family
-> against the pinned commit. Keep this table as the single source of truth.
+> `qwen3vl_merger` (the PrismML Bonsai release's actual `mmproj`) and `lfm3vl` (Liquid-Fusion-VL-2B
+> LM + mmproj) are exercised end-to-end on a device; the `qwen2.5vl_merger`/`qwen2vl` and
+> `qwen3vl_merger`/`qwen3vl` strings were captured from real files but have not yet been run
+> end-to-end, and `gemma3` still needs a fixture. Keep this table as the single source of truth.
+>
+> The family is read from `clip.projector_type`; a mixed-modality file that omits it (LFM3-VL) is
+> read from `clip.vision.projector_type` / `clip.audio.projector_type` instead,
+> `docs/01-gguf-parser.md` §10.4.
 
 > **Implemented** as `ProjectorSupport` in `:core:model`. The pairing heuristic
 > ([03 §6](./03-sources-and-store.md)) and the Phase 2 router both read this one map, so a family is

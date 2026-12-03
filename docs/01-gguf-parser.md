@@ -55,12 +55,14 @@ input — see [§7](#7-robustness-untrusted-input).
 | `<arch>.block_count` | informational (layer count) |
 | `tokenizer.chat_template` | `chatTemplate` — required for correct prompting |
 | `split.no`, `split.count`, `split.tensors.count` | split membership (see §5) |
-| `clip.projector_type` | projector family; drives the **allowlist gate** |
+| `clip.projector_type` (or `clip.vision.projector_type` / `clip.audio.projector_type`) | projector family; drives the **allowlist gate** |
 | `clip.has_vision_encoder` | **authoritative vision flag** (bool) |
 | `clip.has_audio_encoder` | audio-only projector detection (bool) |
 
 > Prefer `clip.has_vision_encoder` as the primary "this projector does images" signal. Use
-> `clip.projector_type` for the *family* allowlist. Do not infer vision from projector presence alone.
+> `clip.projector_type` for the *family* allowlist. A mixed-modality file omits the legacy key and
+> carries the family under `clip.vision.projector_type` / `clip.audio.projector_type` instead (e.g.
+> LFM3-VL); the parser reads legacy, then vision, then audio. Do not infer vision from projector presence alone.
 > *(Confirm exact key names against the pinned commit — see [§8](#8-open-items-verify-against-the-pinned-commit).)*
 
 ### 3.2 From the tensor table
@@ -163,7 +165,7 @@ data class GgufInfo(
     val quantizationTypes: Set<GgmlType>, // histogram keys
     val unknownTypeIds: Set<Int>,       // forward-compat
     val isProjector: Boolean,
-    val projectorType: String?,         // clip.projector_type
+    val projectorType: String?,         // clip.projector_type, else clip.vision/audio.projector_type
     val hasVisionEncoder: Boolean,      // clip.has_vision_encoder
     val hasAudioEncoder: Boolean,       // clip.has_audio_encoder
     val prismFormats: Boolean,          // PQ2_0/PTQ1_0 present (informational)
@@ -294,7 +296,7 @@ data class SplitInfo(                       // ✅ fixture-confirmed (§8.5)
 
 data class ProjectorInfo(
     val isProjector: Boolean,               // ✅ heuristic: general.architecture=="clip" | any clip.* key
-    val projectorType: String?,             // ✅ key: clip.projector_type (§8.7)
+    val projectorType: String?,             // ✅ keys: clip.projector_type, else clip.vision/audio.projector_type (§8.7)
     val hasVisionEncoder: Boolean,          // ✅ key: clip.has_vision_encoder (§8.7)
     val hasAudioEncoder: Boolean,           // ✅ key: clip.has_audio_encoder (§8.7)
 )
@@ -332,7 +334,7 @@ data class ProjectorInfo(
 | `quantization.types` / `prismFormats` | ggml ids | ✅ | §8.2 (ids + per-file use confirmed) |
 | `split.*` | `split.no` / `split.count` / `split.tensors.count` | ✅ | §8.5 + §11.5 D6 (fixture: 0/1, 2, 291; part-0-metadata convention) |
 | `projector.isProjector` | `general.architecture=="clip"` / `clip.*` | ✅ (heuristic) | §8.7 |
-| `projector.projectorType` | `clip.projector_type` | ✅ | §8.7 (fixture: `qwen3vl_merger`) |
+| `projector.projectorType` | `clip.projector_type`, else `clip.vision.projector_type` / `clip.audio.projector_type` | ✅ | §8.7 (fixture: `qwen3vl_merger`; mixed-modality fallback for LFM3-VL) |
 | `projector.hasVisionEncoder` | `clip.has_vision_encoder` | ✅ | §8.7 (fixture: true) |
 | `projector.hasAudioEncoder` | `clip.has_audio_encoder` | ✅ | §8.7 (fixture: absent for a vision-only projector) |
 

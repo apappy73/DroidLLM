@@ -110,7 +110,11 @@ data class SplitInfo(
 data class ProjectorInfo(
     /** `true` when the file is a projector by the §4 heuristic (clip architecture / `clip.*` key / `general.type`). */
     val isProjector: Boolean,
-    /** `clip.projector_type` — the projector family; drives the router allowlist gate. */
+    /**
+     * The projector family — `clip.projector_type`, or the mixed-modality variant
+     * `clip.vision.projector_type` / `clip.audio.projector_type` when the legacy key is absent. It
+     * drives the router allowlist gate (`docs/01-gguf-parser.md` §10.4).
+     */
     val projectorType: String?,
     /** `clip.has_vision_encoder` — authoritative "this projector does images" flag. */
     val hasVisionEncoder: Boolean,

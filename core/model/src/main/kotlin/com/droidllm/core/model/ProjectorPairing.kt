@@ -13,11 +13,20 @@ object ProjectorSupport {
 
     /** `clip.projector_type` → the LM `general.architecture` values that projector may pair with. */
     private val MATRIX: Map<String, Set<String>> = mapOf(
-        // Device-verified end-to-end on the PrismML Bonsai release (`docs/07-phase0-spike.md` §11.5 C1–C3).
-        "qwen3vl_merger" to setOf("qwen35"),
-        // Allowlisted; fixtures still pending, so verify the exact arch strings at the pinned commit.
+        // Device-verified end-to-end on the PrismML Bonsai release (`docs/07-phase0-spike.md` §11.5 C1–C3),
+        // which reports `general.architecture = qwen35`; a stock Qwen3-VL LM reports `qwen3vl` and shares
+        // this projector family (value captured from a real file).
+        "qwen3vl_merger" to setOf("qwen35", "qwen3vl"),
+        // Captured from real files: a Qwen2.5-VL LM reports `qwen2vl` with a `qwen2.5vl_merger` mmproj.
+        "qwen2.5vl_merger" to setOf("qwen2vl"),
+        // Legacy row, kept for older Qwen2-VL files that still emit `qwen2vl_merger`.
         "qwen2vl_merger" to setOf("qwen2vl", "qwen2.5vl"),
+        // Allowlisted; fixture still pending, so verify the exact arch string at the pinned commit.
         "gemma3" to setOf("gemma3"),
+        // LFM3-VL is ported into the pinned fork as a build patch
+        // (`engine/impl/llamacpp-patches/lfm3.patch`); its mmproj carries the family under
+        // `clip.vision.projector_type` (docs/01-gguf-parser.md §10.4).
+        "lfm3vl" to setOf("lfm3"),
     )
 
     /** The projector families this build can load. */

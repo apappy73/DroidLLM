@@ -106,6 +106,10 @@ class GgufParser : GgufReader {
             KEY_CHAT_TEMPLATE -> metadata.chatTemplate = readStringOrSkip(cursor, limits, type)
             KEY_GENERAL_TYPE -> metadata.generalType = readStringOrSkip(cursor, limits, type)
             KEY_PROJECTOR_TYPE -> metadata.projectorType = readStringOrSkip(cursor, limits, type)
+            KEY_VISION_PROJECTOR_TYPE ->
+                metadata.visionProjectorType = readStringOrSkip(cursor, limits, type)
+            KEY_AUDIO_PROJECTOR_TYPE ->
+                metadata.audioProjectorType = readStringOrSkip(cursor, limits, type)
             KEY_HAS_VISION_ENCODER -> metadata.hasVisionEncoder =
                 readBoolOrSkip(cursor, limits, type) ?: metadata.hasVisionEncoder
             KEY_HAS_AUDIO_ENCODER -> metadata.hasAudioEncoder =
@@ -305,6 +309,8 @@ class GgufParser : GgufReader {
         val contextLengths = LinkedHashMap<String, Int>()
 
         var projectorType: String? = null
+        var visionProjectorType: String? = null
+        var audioProjectorType: String? = null
         var hasVisionEncoder: Boolean = false
         var hasAudioEncoder: Boolean = false
 
@@ -325,13 +331,21 @@ class GgufParser : GgufReader {
             get() = if (isProjector) {
                 ProjectorInfo(
                     isProjector = true,
-                    projectorType = projectorType,
+                    projectorType = resolvedProjectorType,
                     hasVisionEncoder = hasVisionEncoder,
                     hasAudioEncoder = hasAudioEncoder,
                 )
             } else {
                 null
             }
+
+        /**
+         * `clip.projector_type`, or - for a mixed-modality projector that omits the legacy key -
+         * the vision or audio variant, in the same priority the fork's `clip.cpp` uses. Vision wins
+         * over audio because this build runs vision only (`docs/01-gguf-parser.md` §10.4).
+         */
+        private val resolvedProjectorType: String?
+            get() = projectorType ?: visionProjectorType ?: audioProjectorType
 
         val split: SplitInfo?
             get() = if (splitNo != null && splitCount != null) {
@@ -362,6 +376,9 @@ class GgufParser : GgufReader {
         const val KEY_GENERAL_TYPE = "general.type"
         const val KEY_CHAT_TEMPLATE = "tokenizer.chat_template"
         const val KEY_PROJECTOR_TYPE = "clip.projector_type"
+        // Mixed-modality projectors omit the legacy `clip.projector_type` and carry these instead.
+        const val KEY_VISION_PROJECTOR_TYPE = "clip.vision.projector_type"
+        const val KEY_AUDIO_PROJECTOR_TYPE = "clip.audio.projector_type"
         const val KEY_HAS_VISION_ENCODER = "clip.has_vision_encoder"
         const val KEY_HAS_AUDIO_ENCODER = "clip.has_audio_encoder"
         const val KEY_SPLIT_NO = "split.no"

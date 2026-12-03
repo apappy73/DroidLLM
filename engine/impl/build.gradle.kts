@@ -12,6 +12,12 @@ val llamaCppCommit = "41c86f7d6d0ab27c5d0529958d7ee7aa3091309f"
 val llamaCppUrl = "https://github.com/PrismML-Eng/llama.cpp/archive/$llamaCppCommit.tar.gz"
 val llamaCppDir = layout.buildDirectory.dir("thirdparty/llama.cpp")
 
+// The LFM3/LFM3-VL port is applied to the fetched fork as a patch (docs/05-native-build.md §1). It
+// adds LiquidAI's `lfm3` text arch and the `lfm3vl` vision projector on top of the pinned commit,
+// which predates upstream PR #31252. Keeping it a patch avoids bumping the pin (and losing the
+// PrismML quantizations) while staying reproducible from the commit SHA plus this file.
+val llamaCppPatch = layout.projectDirectory.file("llamacpp-patches/lfm3.patch")
+
 // Build ggml's CPU backend once per ARM feature level and load the best one at runtime
 // (docs/05-native-build.md §5). On by default for arm64-v8a; `-Pdroidllm.android.cpuVariants=false`
 // falls back to a single baseline (armv8-a + NEON) build.
@@ -36,32 +42,53 @@ val fetchLlamaCpp = tasks.register("fetchLlamaCpp") {
 
     val destination = llamaCppDir
     val archive = layout.buildDirectory.file("thirdparty/download/llama.cpp-$llamaCppCommit.tar.gz")
+    inputs.file(llamaCppPatch)
     outputs.dir(destination)
 
     doLast {
         val target = destination.get().asFile
-        if (target.resolve("include/llama.h").isFile) return@doLast
 
-        target.deleteRecursively()
-        target.mkdirs()
+        // Extract the pinned tree once. The presence of include/llama.h marks a completed download.
+        if (!target.resolve("include/llama.h").isFile) {
+            target.deleteRecursively()
+            target.mkdirs()
 
-        val tarball = archive.get().asFile
-        tarball.parentFile.mkdirs()
-        if (!tarball.isFile) {
-            logger.lifecycle("Downloading $llamaCppUrl")
-            uri(llamaCppUrl).toURL().openStream().use { input ->
-                tarball.outputStream().use { output -> input.copyTo(output) }
+            val tarball = archive.get().asFile
+            tarball.parentFile.mkdirs()
+            if (!tarball.isFile) {
+                logger.lifecycle("Downloading $llamaCppUrl")
+                uri(llamaCppUrl).toURL().openStream().use { input ->
+                    tarball.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+
+            copy {
+                from(tarTree(resources.gzip(tarball)))
+                into(target)
+                // GitHub tarballs wrap the tree in a single "<repo>-<sha>/" directory.
+                eachFile {
+                    relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray())
+                }
+                includeEmptyDirs = false
             }
         }
 
-        copy {
-            from(tarTree(resources.gzip(tarball)))
-            into(target)
-            // GitHub tarballs wrap the tree in a single "<repo>-<sha>/" directory.
-            eachFile {
-                relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray())
-            }
-            includeEmptyDirs = false
+        // Apply the LFM3/LFM3-VL port. The tree is immutable, so a stamp marks the patch as applied;
+        // deleting the fetched tree (a re-fetch) also deletes the stamp, so the patch is re-applied.
+        val stamp = target.resolve("droidllm-lfm3.patch.stamp")
+        if (!stamp.isFile) {
+            logger.lifecycle("Applying ${llamaCppPatch.asFile.name} to the pinned llama.cpp fork")
+            providers.exec {
+                workingDir(target)
+                // Without this, git finds the enclosing workspace repository and then resolves the
+                // patch paths against its root, skipping every hunk as "outside the current
+                // directory". The ceiling keeps git in non-repo mode, where paths are cwd-relative.
+                environment("GIT_CEILING_DIRECTORIES", rootDir.absolutePath)
+                // core.autocrlf=false keeps the patch's LF context lines matching the tarball.
+                commandLine("git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn",
+                    llamaCppPatch.asFile.absolutePath)
+            }.result.get().assertNormalExitValue()
+            stamp.writeText("lfm3\n")
         }
     }
 }

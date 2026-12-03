@@ -11,9 +11,14 @@ class ProjectorPairingTest {
 
     @Test
     fun `only the allowlisted families are supported`() {
-        assertEquals(setOf("qwen3vl_merger", "qwen2vl_merger", "gemma3"), ProjectorSupport.supportedTypes)
+        assertEquals(
+            setOf("qwen3vl_merger", "qwen2.5vl_merger", "qwen2vl_merger", "gemma3", "lfm3vl"),
+            ProjectorSupport.supportedTypes,
+        )
         assertTrue(ProjectorSupport.isSupported("qwen3vl_merger"))
+        assertTrue(ProjectorSupport.isSupported("qwen2.5vl_merger"))
         assertTrue(ProjectorSupport.isSupported("gemma3"))
+        assertTrue(ProjectorSupport.isSupported("lfm3vl"))
         assertFalse(ProjectorSupport.isSupported("clip_audio"))
         assertFalse(ProjectorSupport.isSupported(null))
     }
@@ -21,12 +26,17 @@ class ProjectorPairingTest {
     @Test
     fun `a projector pairs only with the architectures of its family`() {
         assertTrue(ProjectorSupport.pairsWith("qwen3vl_merger", "qwen35"))
+        assertTrue(ProjectorSupport.pairsWith("qwen3vl_merger", "qwen3vl"))
+        assertTrue(ProjectorSupport.pairsWith("qwen2.5vl_merger", "qwen2vl"))
         assertTrue(ProjectorSupport.pairsWith("qwen2vl_merger", "qwen2vl"))
         assertTrue(ProjectorSupport.pairsWith("qwen2vl_merger", "qwen2.5vl"))
         assertTrue(ProjectorSupport.pairsWith("gemma3", "gemma3"))
+        assertTrue(ProjectorSupport.pairsWith("lfm3vl", "lfm3"))
 
         assertFalse(ProjectorSupport.pairsWith("qwen3vl_merger", "gemma3"))
+        assertFalse(ProjectorSupport.pairsWith("qwen2.5vl_merger", "qwen3vl"))
         assertFalse(ProjectorSupport.pairsWith("gemma3", "qwen35"))
+        assertFalse(ProjectorSupport.pairsWith("lfm3vl", "lfm2"))
         assertFalse(ProjectorSupport.pairsWith("qwen3vl_merger", null))
         assertFalse(ProjectorSupport.pairsWith(null, "qwen35"))
         assertFalse(ProjectorSupport.pairsWith("nothing", "qwen35"))
