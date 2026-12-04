@@ -48,6 +48,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -156,6 +158,9 @@ fun ChatRoute(
         onAttachImages = viewModel::onAttachImages,
         onAttachDocument = viewModel::onAttachDocument,
         onAttachPdf = viewModel::onAttachPdf,
+        onSaveOcr = viewModel::saveOcr,
+        onDismissOcrSave = viewModel::dismissOcrSave,
+        onScanNoticeShown = viewModel::clearScanNotice,
         onRemoveAttachment = viewModel::onRemoveAttachment,
         onSamplerChange = viewModel::onSamplerChange,
         onSend = viewModel::send,
@@ -194,8 +199,14 @@ fun ChatScreen(
     onAttachImages: (List<Uri>) -> Unit,
     /** Adds a picked text document to the message, size-checked against the context. */
     onAttachDocument: (Uri) -> Unit,
-    /** Scans a picked PDF to text with the OCR model and folds the text into the message. */
+    /** Scans a picked PDF to text with the OCR model and saves the text to a file the user picks. */
     onAttachPdf: (Uri) -> Unit,
+    /** Writes a finished scan to the file returned by the system save dialog. */
+    onSaveOcr: (Uri) -> Unit,
+    /** Discards a finished scan whose save dialog the user dismissed. */
+    onDismissOcrSave: () -> Unit,
+    /** Consumes the one-shot "saved" confirmation once it has been shown. */
+    onScanNoticeShown: () -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSamplerChange: (SamplerSettings) -> Unit,
     onSend: () -> Unit,
@@ -242,6 +253,22 @@ fun ChatScreen(
     ) { uri ->
         if (uri != null) {
             if (isPdf(context, uri)) onAttachPdf(uri) else onAttachDocument(uri)
+        }
+    }
+    // A finished scan is written to a file the user names, via the system save dialog; dismissing the
+    // dialog discards the text.
+    val saveScan = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri -> if (uri != null) onSaveOcr(uri) else onDismissOcrSave() }
+    LaunchedEffect(state.pendingOcrSave) {
+        state.pendingOcrSave?.let { saveScan.launch(it.suggestedName) }
+    }
+    // Transient feedback for the save ("Saved notes.txt").
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(state.scanNotice) {
+        state.scanNotice?.let {
+            snackbarHostState.showSnackbar(it)
+            onScanNoticeShown()
         }
     }
     // One source of truth for the drawer: the ViewModel asks for it open or closed.
@@ -301,6 +328,7 @@ fun ChatScreen(
         },
     ) {
         Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
         ) { padding ->
             Column(
                 modifier = Modifier

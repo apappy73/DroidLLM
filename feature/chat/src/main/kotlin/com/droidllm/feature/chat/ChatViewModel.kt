@@ -95,6 +95,9 @@ private fun KvCacheMode.toEngineKvType(): KvCacheType = when (this) {
     KvCacheMode.PQ2_0M -> KvCacheType.PQ2_0M
 }
 
+/** The text file offered for a scan of [name]: the PDF's own name with a `.txt` extension. */
+private fun ocrFileName(name: String): String = name.substringBeforeLast('.', name) + ".txt"
+
 /**
  * Drives one chat (`docs/06-ux-flows.md` §4): pick a library model, route it, load it on the right
  * engine, stream a reply, and expose the vision/sampler controls.
@@ -458,8 +461,8 @@ class ChatViewModel(
 
     /**
      * Scans a picked PDF into text with the loaded OCR model (`docs/06-ux-flows.md` §4). Each page is
-     * rendered and read once, and the plain text is folded into the message being written — the page
-     * images never enter the chat, so later turns pay nothing for them. Offered only while the OCR
+     * rendered and read once, and the recovered text is handed to the screen to save to a file the
+     * user picks — it never enters the chat, so no later turn pays for it. Offered only while the OCR
      * model is loaded, since scanning needs its projector and the app holds one model at a time.
      */
     fun onAttachPdf(uri: Uri) {
@@ -491,7 +494,11 @@ class ChatViewModel(
             } finally {
                 _state.update { it.copy(scanning = false, scanProgress = null) }
             }
-            if (text != null) foldText(name, text)
+            if (text != null) {
+                _state.update {
+                    it.copy(pendingOcrSave = PendingOcrSave(suggestedName = ocrFileName(name), text = text))
+                }
+            }
         }
     }
 
@@ -573,6 +580,33 @@ class ChatViewModel(
     }
 
     fun dismissAttachAlert() = _state.update { it.copy(attachAlert = null) }
+
+    /**
+     * Writes a finished scan to the file the user chose in the system save dialog. The screen calls
+     * this with the dialog's result; a dismissed dialog arrives as [dismissOcrSave] instead.
+     */
+    fun saveOcr(uri: Uri) {
+        val scan = _state.value.pendingOcrSave ?: return
+        viewModelScope.launch {
+            val failure = runCatching {
+                resolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { it.write(scan.text) }
+                    ?: error("The file couldn't be opened.")
+            }.exceptionOrNull()
+            val name = DocumentPreparer.displayName(resolver, uri) ?: scan.suggestedName
+            _state.update {
+                it.copy(
+                    pendingOcrSave = null,
+                    scanNotice = if (failure == null) "Saved $name" else "The scan couldn't be saved.",
+                )
+            }
+        }
+    }
+
+    /** Discards a scan whose save dialog the user dismissed. */
+    fun dismissOcrSave() = _state.update { it.copy(pendingOcrSave = null) }
+
+    /** Consumes the one-shot scan confirmation once it has been shown. */
+    fun clearScanNotice() = _state.update { it.copy(scanNotice = null) }
 
     fun clearError() = _state.update { it.copy(error = null, canTryAnyway = false) }
 

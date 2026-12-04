@@ -71,7 +71,7 @@ The gate is a single table lookup; widening v1 later = adding rows (no engine ch
 | `qwen2vl_merger` | `qwen2vl`, `qwen2.5vl` | ✅ (legacy row, kept for older Qwen2-VL files) |
 | `gemma3` | `gemma3` | ✅ (planned; fixture `[stub]`) |
 | `lfm3vl` | `lfm3` | ✅ **device-verified** (Liquid-Fusion-VL-2B LM + mmproj) |
-| `deepseekocr` | `unlimited-ocr2` | ✅ **device-verified end-to-end** (Unlimited-OCR-2 LM + mmproj). CLI harness: one page = 909 prompt tokens gundam / 279 base; **app path exercised** — a picked PDF is rendered per page, scanned to text by the OCR model, and folded into the prompt ([06-ux-flows.md §4](./06-ux-flows.md)) |
+| `deepseekocr` | `unlimited-ocr2` | ✅ **device-verified end-to-end** (Unlimited-OCR-2 LM + mmproj). CLI harness: one page = 909 prompt tokens gundam / 279 base; **app path exercised** — a picked PDF is rendered per page, scanned to text by the OCR model, and saved to a text file the user picks ([06-ux-flows.md §4](./06-ux-flows.md)) |
 | *(any other)* | — | ❌ refused with `E_PROJECTOR_TYPE_UNSUPPORTED` |
 
 > `qwen3vl_merger` (the PrismML Bonsai release's actual `mmproj`), `lfm3vl` (Liquid-Fusion-VL-2B

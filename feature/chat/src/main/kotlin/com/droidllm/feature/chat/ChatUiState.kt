@@ -24,6 +24,17 @@ data class ChatAttachment(
 )
 
 /**
+ * A finished PDF scan waiting to be written to a file. The recovered text is carried here between the
+ * scan and the system save dialog, which the screen launches rather than the ViewModel.
+ */
+data class PendingOcrSave(
+    /** Filename pre-filled in the system save dialog. */
+    val suggestedName: String,
+    /** The recovered text, written verbatim to the chosen file. */
+    val text: String,
+)
+
+/**
  * A system-prompt preset offered by the persona picker (`docs/06-ux-flows.md` §4). Picking one sets
  * the conversation's system prompt; the conversation then remembers it.
  */
@@ -111,6 +122,10 @@ data class ChatUiState(
     val scanning: Boolean = false,
     /** Progress line for the scan in flight ("Scanning page 3 of 10…"), `null` when none is. */
     val scanProgress: String? = null,
+    /** A finished scan awaiting the save-location dialog; `null` when none is pending. */
+    val pendingOcrSave: PendingOcrSave? = null,
+    /** One-shot confirmation shown once a scan has been saved ("Saved notes.txt"); `null` once shown. */
+    val scanNotice: String? = null,
     val generating: Boolean = false,
     /** Whether the current reply is reading its prompt or producing tokens (`docs/08-improvement-plan.md` §2 A2). */
     val phase: GenerationPhase = GenerationPhase.IDLE,
