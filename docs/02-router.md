@@ -71,10 +71,13 @@ The gate is a single table lookup; widening v1 later = adding rows (no engine ch
 | `qwen2vl_merger` | `qwen2vl`, `qwen2.5vl` | ✅ (legacy row, kept for older Qwen2-VL files) |
 | `gemma3` | `gemma3` | ✅ (planned; fixture `[stub]`) |
 | `lfm3vl` | `lfm3` | ✅ **device-verified** (Liquid-Fusion-VL-2B LM + mmproj) |
+| `deepseekocr` | `unlimited-ocr2` | ✅ **device-verified end-to-end** (Unlimited-OCR-2 LM + mmproj). CLI harness: one page = 909 prompt tokens gundam / 279 base; **app path exercised** — a picked PDF is rendered per page, scanned to text by the OCR model, and folded into the prompt ([06-ux-flows.md §4](./06-ux-flows.md)) |
 | *(any other)* | — | ❌ refused with `E_PROJECTOR_TYPE_UNSUPPORTED` |
 
-> `qwen3vl_merger` (the PrismML Bonsai release's actual `mmproj`) and `lfm3vl` (Liquid-Fusion-VL-2B
-> LM + mmproj) are exercised end-to-end on a device; the `qwen2.5vl_merger`/`qwen2vl` and
+> `qwen3vl_merger` (the PrismML Bonsai release's actual `mmproj`), `lfm3vl` (Liquid-Fusion-VL-2B
+> LM + mmproj) and `deepseekocr` (Unlimited-OCR-2 LM + mmproj) are exercised end-to-end on a device —
+> `deepseekocr` through the app's own PDF scan-to-text path ([06-ux-flows.md §4](./06-ux-flows.md)),
+> the others through the `mtmd` CLI harness; the `qwen2.5vl_merger`/`qwen2vl` and
 > `qwen3vl_merger`/`qwen3vl` strings were captured from real files but have not yet been run
 > end-to-end, and `gemma3` still needs a fixture. Keep this table as the single source of truth.
 >
@@ -84,7 +87,9 @@ The gate is a single table lookup; widening v1 later = adding rows (no engine ch
 
 > **Implemented** as `ProjectorSupport` in `:core:model`. The pairing heuristic
 > ([03 §6](./03-sources-and-store.md)) and the Phase 2 router both read this one map, so a family is
-> never "supported" in one place and refused in another.
+> never "supported" in one place and refused in another. `lfm3vl` and `deepseekocr` are only loadable
+> because their architectures are ported into the pinned fork as build patches
+> (`engine/impl/llamacpp-patches/`, `docs/05-native-build.md` §1).
 
 ## 4. Output
 

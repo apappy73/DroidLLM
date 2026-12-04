@@ -18,6 +18,12 @@ val llamaCppDir = layout.buildDirectory.dir("thirdparty/llama.cpp")
 // PrismML quantizations) while staying reproducible from the commit SHA plus this file.
 val llamaCppPatch = layout.projectDirectory.file("llamacpp-patches/lfm3.patch")
 
+// The Unlimited-OCR-2 port (`unlimited-ocr2` text arch + `deepseekocr` vision projector) is applied
+// the same way, on top of the LFM3 patch. It is applied *after* LFM3 because the two share a few
+// files (`llama-arch.*`, `llama-model.cpp`, `models/models.h`, `mtmd-image.cpp`, `mtmd.cpp`); the
+// order below is the one verified to apply cleanly.
+val llamaCppOcr2Patch = layout.projectDirectory.file("llamacpp-patches/unlimited-ocr2.patch")
+
 // Build ggml's CPU backend once per ARM feature level and load the best one at runtime
 // (docs/05-native-build.md §5). On by default for arm64-v8a; `-Pdroidllm.android.cpuVariants=false`
 // falls back to a single baseline (armv8-a + NEON) build.
@@ -43,6 +49,7 @@ val fetchLlamaCpp = tasks.register("fetchLlamaCpp") {
     val destination = llamaCppDir
     val archive = layout.buildDirectory.file("thirdparty/download/llama.cpp-$llamaCppCommit.tar.gz")
     inputs.file(llamaCppPatch)
+    inputs.file(llamaCppOcr2Patch)
     outputs.dir(destination)
 
     doLast {
@@ -73,11 +80,12 @@ val fetchLlamaCpp = tasks.register("fetchLlamaCpp") {
             }
         }
 
-        // Apply the LFM3/LFM3-VL port. The tree is immutable, so a stamp marks the patch as applied;
-        // deleting the fetched tree (a re-fetch) also deletes the stamp, so the patch is re-applied.
-        val stamp = target.resolve("droidllm-lfm3.patch.stamp")
-        if (!stamp.isFile) {
-            logger.lifecycle("Applying ${llamaCppPatch.asFile.name} to the pinned llama.cpp fork")
+        // Apply the port patches in order. The tree is immutable, so a stamp marks each patch as
+        // applied; deleting the fetched tree (a re-fetch) also deletes the stamps, so they re-apply.
+        fun applyPatch(patch: java.io.File, stampName: String) {
+            val stamp = target.resolve(stampName)
+            if (stamp.isFile) return
+            logger.lifecycle("Applying ${patch.name} to the pinned llama.cpp fork")
             providers.exec {
                 workingDir(target)
                 // Without this, git finds the enclosing workspace repository and then resolves the
@@ -86,10 +94,20 @@ val fetchLlamaCpp = tasks.register("fetchLlamaCpp") {
                 environment("GIT_CEILING_DIRECTORIES", rootDir.absolutePath)
                 // core.autocrlf=false keeps the patch's LF context lines matching the tarball.
                 commandLine("git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn",
-                    llamaCppPatch.asFile.absolutePath)
+                    patch.absolutePath)
             }.result.get().assertNormalExitValue()
-            stamp.writeText("lfm3\n")
+            stamp.writeText("${patch.name}\n")
+            // A port patch may add a new source file (e.g. `models/unlimitedocr2.cpp`), which the
+            // fork only discovers through `file(GLOB models/*.cpp)` at CMake *configure* time. An
+            // incremental build reuses the previous configure, so the new file never reaches
+            // `build.ninja` and the link fails. Drop the CMake build dir so the next configure is
+            // fresh; on a from-scratch build it does not exist and this is a no-op.
+            project.projectDir.resolve(".cxx").deleteRecursively()
         }
+
+        // Order matters: LFM3 first, then Unlimited-OCR-2 (see the OC2 patch declaration above).
+        applyPatch(llamaCppPatch.asFile, "droidllm-lfm3.patch.stamp")
+        applyPatch(llamaCppOcr2Patch.asFile, "droidllm-unlimited-ocr2.patch.stamp")
     }
 }
 

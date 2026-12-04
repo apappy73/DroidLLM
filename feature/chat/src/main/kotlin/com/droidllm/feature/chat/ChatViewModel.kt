@@ -29,12 +29,14 @@ import com.droidllm.engine.api.ChatTurn
 import com.droidllm.engine.api.EngineError
 import com.droidllm.engine.api.EngineException
 import com.droidllm.engine.api.GenerateEvent
+import com.droidllm.engine.api.ImageInput
 import com.droidllm.engine.api.InferenceEngine
 import com.droidllm.engine.api.KvCacheType
 import com.droidllm.engine.api.LoadParams
 import com.droidllm.engine.api.LoadedModel
 import com.droidllm.engine.api.Prompt
 import com.droidllm.engine.api.SamplingParams
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +66,23 @@ private const val THROTTLED_DECODE_THREADS = 4
 /** Share of the context a document may take in a fresh chat, and once context has been used. */
 private const val FRESH_CONTEXT_FRACTION = 0.65
 private const val ONGOING_CONTEXT_FRACTION = 0.50
+
+/** The allowlisted OCR projector (`docs/02-router.md` §3); only its LM can scan a PDF to text. */
+private const val OCR_PROJECTOR = "deepseekocr"
+
+/** mtmd's image placeholder (`mtmd_default_marker()`), which the Unlimited-OCR-2 projector uses. */
+private const val IMAGE_MARKER = "<__media__>"
+
+/**
+ * The Unlimited-OCR-2 prompt for one page (`docs/02-router.md` §3): a `<PAGE>` token immediately
+ * before the image, then the instruction. The page token has to precede its image, so the marker is
+ * written here rather than left to the engine — the engine only prepends a marker when the turn
+ * carries none, which would place it ahead of `<PAGE>` and break the model's page bookkeeping.
+ */
+private const val OCR_PAGE_PROMPT = "<PAGE>${IMAGE_MARKER}Multi page parsing."
+
+/** OCR is transcription, so it is sampled greedily rather than with the chat defaults. */
+private val OCR_SAMPLING = SamplingParams(temperature = 0f, topK = 1, topP = 1f)
 
 /**
  * Maps the domain KV-cache preset (`core/model`) onto the engine's cache type
@@ -299,6 +318,7 @@ class ChatViewModel(
                         loading = false,
                         loaded = true,
                         isVisionModel = plan is EnginePlan.Vision,
+                        isOcrModel = plan is EnginePlan.Vision && plan.projectorType == OCR_PROJECTOR,
                         projectorLoaded = loaded.session.isProjectorLoaded,
                         // Drives whether the Thinking toggle is offered (§5 D2).
                         supportsThinking = loaded.session.supportsThinking,
@@ -341,6 +361,7 @@ class ChatViewModel(
             it.copy(
                 loaded = false,
                 isVisionModel = false,
+                isOcrModel = false,
                 projectorLoaded = false,
                 supportsThinking = false,
                 generating = false,
@@ -404,21 +425,17 @@ class ChatViewModel(
         _state.update { it.copy(attachments = it.attachments.filterIndexed { i, _ -> i != index }) }
 
     /**
-     * Adds a picked text file to the message being written, provided it fits the context. A fresh
-     * chat may spend [FRESH_CONTEXT_FRACTION] of the window on a document; once context has already
-     * been used, [ONGOING_CONTEXT_FRACTION] is the cap so the reply still fits. A file larger than
-     * the whole context, or over the cap, is refused with a popup rather than truncated silently.
+     * Adds a picked text file to the message being written, size-checked against the context. The
+     * file is read no further than the whole window, since anything longer can never be accepted.
      */
     fun onAttachDocument(uri: Uri) {
         viewModelScope.launch {
-            val snapshot = _state.value
-            val contextLength = snapshot.contextLength
+            val contextLength = _state.value.contextLength
             if (contextLength <= 0) {
                 _state.update { it.copy(attachAlert = "Load a model before adding a document.") }
                 return@launch
             }
             val name = DocumentPreparer.displayName(resolver, uri) ?: "Document"
-            // Read no further than the whole context: anything longer can never be accepted.
             val read = runCatching {
                 DocumentPreparer.readText(resolver, uri, DocumentPreparer.charsForTokens(contextLength))
             }.getOrElse {
@@ -426,8 +443,7 @@ class ChatViewModel(
                 return@launch
             }
             val (text, truncated) = read
-            val fileTokens = DocumentPreparer.estimateTokens(text)
-            if (truncated || fileTokens > contextLength) {
+            if (truncated) {
                 _state.update {
                     it.copy(
                         attachAlert = "\"$name\" is larger than the model's $contextLength-token " +
@@ -436,27 +452,123 @@ class ChatViewModel(
                 }
                 return@launch
             }
-            val fresh = snapshot.contextUsed == 0
-            val fraction = if (fresh) FRESH_CONTEXT_FRACTION else ONGOING_CONTEXT_FRACTION
-            val budget = (contextLength * fraction).toInt()
-            if (fileTokens > budget) {
-                val percent = (fraction * 100).toInt()
-                _state.update {
-                    it.copy(
-                        attachAlert = "\"$name\" needs about $fileTokens tokens, but only $budget " +
-                            "($percent% of the context) can be used here. Try a smaller file.",
-                    )
-                }
+            foldText(name, text)
+        }
+    }
+
+    /**
+     * Scans a picked PDF into text with the loaded OCR model (`docs/06-ux-flows.md` §4). Each page is
+     * rendered and read once, and the plain text is folded into the message being written — the page
+     * images never enter the chat, so later turns pay nothing for them. Offered only while the OCR
+     * model is loaded, since scanning needs its projector and the app holds one model at a time.
+     */
+    fun onAttachPdf(uri: Uri) {
+        if (!_state.value.isOcrModel) {
+            _state.update { it.copy(attachAlert = "Load the OCR model to read a PDF.") }
+            return
+        }
+        val loaded = loadedModel ?: return
+        val engine = activeEngine ?: return
+        if (_state.value.scanning || _state.value.generating) return
+        viewModelScope.launch {
+            val name = DocumentPreparer.displayName(resolver, uri) ?: "Document"
+            val pages = runCatching { PdfPreparer.render(resolver, uri) }.getOrElse {
+                _state.update { it.copy(attachAlert = "\"$name\" couldn't be read.") }
                 return@launch
             }
-            _state.update { state ->
-                val prefix = when {
-                    state.input.isBlank() -> ""
-                    state.input.endsWith("\n") -> "\n"
-                    else -> "\n\n"
-                }
-                state.copy(input = state.input + prefix + "--- $name ---\n" + text.trimEnd())
+            if (pages.isEmpty()) {
+                _state.update { it.copy(attachAlert = "\"$name\" has no pages to read.") }
+                return@launch
             }
+            _state.update { it.copy(scanning = true, scanProgress = null) }
+            val text = try {
+                scan(engine, loaded, pages)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                _state.update { it.copy(attachAlert = "\"$name\" couldn't be read.") }
+                null
+            } finally {
+                _state.update { it.copy(scanning = false, scanProgress = null) }
+            }
+            if (text != null) foldText(name, text)
+        }
+    }
+
+    /** Reads each rendered page in turn and joins the recovered text. */
+    private suspend fun scan(engine: InferenceEngine, loaded: LoadedModel, pages: List<ImageInput>): String {
+        val builder = StringBuilder()
+        pages.forEachIndexed { index, page ->
+            _state.update { it.copy(scanProgress = "Scanning page ${index + 1} of ${pages.size}…") }
+            val text = OcrOutput.toPlainText(readPage(engine, loaded, page))
+            if (text.isNotEmpty()) {
+                if (builder.isNotEmpty()) builder.append("\n\n")
+                builder.append(text)
+            }
+        }
+        return builder.toString()
+    }
+
+    /** One page through the OCR model; the instruction and the page image ride a single fresh turn. */
+    private suspend fun readPage(engine: InferenceEngine, loaded: LoadedModel, page: ImageInput): String {
+        val prompt = Prompt(turns = listOf(ChatTurn(MessageRole.USER, OCR_PAGE_PROMPT, listOf(page))))
+        val output = StringBuilder()
+        var failure: EngineError? = null
+        engine.generate(loaded.session, prompt, OCR_SAMPLING).collect { event ->
+            when (event) {
+                is GenerateEvent.Token -> output.append(event.text)
+                is GenerateEvent.Failed -> failure = event.error
+                else -> Unit
+            }
+        }
+        failure?.let { throw EngineException(it) }
+        return output.toString()
+    }
+
+    /**
+     * Charges [text] against the context budget and folds it into the composer under a
+     * `--- name ---` header. A fresh chat may spend [FRESH_CONTEXT_FRACTION] of the window; once
+     * context has been used, [ONGOING_CONTEXT_FRACTION] is the cap so the reply still fits. Text
+     * larger than the whole context, or over the cap, is refused with a popup rather than truncated
+     * silently.
+     */
+    private fun foldText(name: String, text: String) {
+        val snapshot = _state.value
+        val contextLength = snapshot.contextLength
+        if (contextLength <= 0) {
+            _state.update { it.copy(attachAlert = "Load a model before adding a document.") }
+            return
+        }
+        val fileTokens = DocumentPreparer.estimateTokens(text)
+        if (fileTokens > contextLength) {
+            _state.update {
+                it.copy(
+                    attachAlert = "\"$name\" is larger than the model's $contextLength-token " +
+                        "context, so it can't be added. Try a smaller file.",
+                )
+            }
+            return
+        }
+        val fresh = snapshot.contextUsed == 0
+        val fraction = if (fresh) FRESH_CONTEXT_FRACTION else ONGOING_CONTEXT_FRACTION
+        val budget = (contextLength * fraction).toInt()
+        if (fileTokens > budget) {
+            val percent = (fraction * 100).toInt()
+            _state.update {
+                it.copy(
+                    attachAlert = "\"$name\" needs about $fileTokens tokens, but only $budget " +
+                        "($percent% of the context) can be used here. Try a smaller file.",
+                )
+            }
+            return
+        }
+        _state.update { state ->
+            val prefix = when {
+                state.input.isBlank() -> ""
+                state.input.endsWith("\n") -> "\n"
+                else -> "\n\n"
+            }
+            state.copy(input = state.input + prefix + "--- $name ---\n" + text.trimEnd())
         }
     }
 

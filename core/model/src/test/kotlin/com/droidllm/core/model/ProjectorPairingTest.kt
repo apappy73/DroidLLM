@@ -12,13 +12,14 @@ class ProjectorPairingTest {
     @Test
     fun `only the allowlisted families are supported`() {
         assertEquals(
-            setOf("qwen3vl_merger", "qwen2.5vl_merger", "qwen2vl_merger", "gemma3", "lfm3vl"),
+            setOf("qwen3vl_merger", "qwen2.5vl_merger", "qwen2vl_merger", "gemma3", "lfm3vl", "deepseekocr"),
             ProjectorSupport.supportedTypes,
         )
         assertTrue(ProjectorSupport.isSupported("qwen3vl_merger"))
         assertTrue(ProjectorSupport.isSupported("qwen2.5vl_merger"))
         assertTrue(ProjectorSupport.isSupported("gemma3"))
         assertTrue(ProjectorSupport.isSupported("lfm3vl"))
+        assertTrue(ProjectorSupport.isSupported("deepseekocr"))
         assertFalse(ProjectorSupport.isSupported("clip_audio"))
         assertFalse(ProjectorSupport.isSupported(null))
     }
@@ -32,11 +33,13 @@ class ProjectorPairingTest {
         assertTrue(ProjectorSupport.pairsWith("qwen2vl_merger", "qwen2.5vl"))
         assertTrue(ProjectorSupport.pairsWith("gemma3", "gemma3"))
         assertTrue(ProjectorSupport.pairsWith("lfm3vl", "lfm3"))
+        assertTrue(ProjectorSupport.pairsWith("deepseekocr", "unlimited-ocr2"))
 
         assertFalse(ProjectorSupport.pairsWith("qwen3vl_merger", "gemma3"))
         assertFalse(ProjectorSupport.pairsWith("qwen2.5vl_merger", "qwen3vl"))
         assertFalse(ProjectorSupport.pairsWith("gemma3", "qwen35"))
         assertFalse(ProjectorSupport.pairsWith("lfm3vl", "lfm2"))
+        assertFalse(ProjectorSupport.pairsWith("deepseekocr", "deepseek2ocr"))
         assertFalse(ProjectorSupport.pairsWith("qwen3vl_merger", null))
         assertFalse(ProjectorSupport.pairsWith(null, "qwen35"))
         assertFalse(ProjectorSupport.pairsWith("nothing", "qwen35"))

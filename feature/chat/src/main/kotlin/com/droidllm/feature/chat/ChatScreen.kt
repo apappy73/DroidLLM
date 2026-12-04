@@ -155,6 +155,7 @@ fun ChatRoute(
         onInputChange = viewModel::onInputChange,
         onAttachImages = viewModel::onAttachImages,
         onAttachDocument = viewModel::onAttachDocument,
+        onAttachPdf = viewModel::onAttachPdf,
         onRemoveAttachment = viewModel::onRemoveAttachment,
         onSamplerChange = viewModel::onSamplerChange,
         onSend = viewModel::send,
@@ -193,6 +194,8 @@ fun ChatScreen(
     onAttachImages: (List<Uri>) -> Unit,
     /** Adds a picked text document to the message, size-checked against the context. */
     onAttachDocument: (Uri) -> Unit,
+    /** Scans a picked PDF to text with the OCR model and folds the text into the message. */
+    onAttachPdf: (Uri) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSamplerChange: (SamplerSettings) -> Unit,
     onSend: () -> Unit,
@@ -232,10 +235,15 @@ fun ChatScreen(
     val capturePhoto = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture(),
     ) { saved -> pendingCapture?.takeIf { saved }?.let { onAttachImages(listOf(it)) } }
-    // A text file the user may fold into their message; the ViewModel sizes it against the context.
+    // A text file the user may fold into their message, or a PDF the OCR model scans to text; the
+    // ViewModel sizes whichever it is against the context.
     val pickDocument = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri -> uri?.let(onAttachDocument) }
+    ) { uri ->
+        if (uri != null) {
+            if (isPdf(context, uri)) onAttachPdf(uri) else onAttachDocument(uri)
+        }
+    }
     // One source of truth for the drawer: the ViewModel asks for it open or closed.
     LaunchedEffect(state.historyOpen) {
         if (state.historyOpen) drawerState.open() else drawerState.close()
@@ -378,7 +386,7 @@ fun ChatScreen(
                     onPasteClick = {
                         clipboardImageUri(context)?.let { onAttachImages(listOf(it)) }
                     },
-                    onPickDocument = { pickDocument.launch(arrayOf("text/*")) },
+                    onPickDocument = { pickDocument.launch(documentTypes(state.isOcrModel)) },
                     onSend = onSend,
                     onStop = onStop,
                 )
@@ -473,10 +481,11 @@ private fun ChatHeader(
             }
         }
         Text(
-            // While a reply is being produced the header narrates the phase, so prefill (which can
-            // take seconds before the first token) no longer looks frozen and the speed is live
-            // (`docs/08-improvement-plan.md` §2 A2). Idle falls back to the last-run stats.
-            text = when (state.phase) {
+            // A PDF scan narrates its page; otherwise, while a reply is being produced the header
+            // narrates the phase, so prefill (which can take seconds before the first token) no
+            // longer looks frozen and the speed is live (`docs/08-improvement-plan.md` §2 A2). Idle
+            // falls back to the last-run stats.
+            text = state.scanProgress ?: when (state.phase) {
                 GenerationPhase.READING -> "Reading your prompt…"
                 GenerationPhase.GENERATING -> state.liveTokensPerSec
                     ?.let { "Generating · %.1f tok/s".format(it) }
@@ -1297,7 +1306,7 @@ private fun Composer(
                 Box {
                     IconButton(
                         onClick = { attachMenu = true },
-                        enabled = state.loaded,
+                        enabled = state.loaded && !state.scanning,
                         modifier = Modifier.size(42.dp),
                     ) {
                         Text("▧", style = MaterialTheme.typography.titleLarge)
@@ -1307,8 +1316,10 @@ private fun Composer(
                         onDismissRequest = { attachMenu = false },
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Add a document") },
-                            enabled = state.loaded,
+                            // The OCR model can also read a PDF, which it scans to text before the
+                            // page images ever reach the chat.
+                            text = { Text(if (state.isOcrModel) "Add a document or PDF" else "Add a document") },
+                            enabled = state.loaded && !state.scanning,
                             onClick = {
                                 attachMenu = false
                                 onPickDocument()
@@ -1316,7 +1327,7 @@ private fun Composer(
                         )
                         DropdownMenuItem(
                             text = { Text("Choose a photo") },
-                            enabled = state.isVisionModel && state.loaded,
+                            enabled = state.isVisionModel && state.loaded && !state.scanning,
                             onClick = {
                                 attachMenu = false
                                 onPickImage()
@@ -1324,7 +1335,7 @@ private fun Composer(
                         )
                         DropdownMenuItem(
                             text = { Text("Take a photo") },
-                            enabled = state.isVisionModel && state.loaded,
+                            enabled = state.isVisionModel && state.loaded && !state.scanning,
                             onClick = {
                                 attachMenu = false
                                 onCameraClick()
@@ -1332,7 +1343,7 @@ private fun Composer(
                         )
                         DropdownMenuItem(
                             text = { Text("Paste image") },
-                            enabled = state.isVisionModel && state.loaded,
+                            enabled = state.isVisionModel && state.loaded && !state.scanning,
                             onClick = {
                                 attachMenu = false
                                 onPasteClick()
@@ -1464,6 +1475,14 @@ private fun clipboardImageUri(context: Context): Uri? {
     if (clip.itemCount == 0) return null
     return clip.getItemAt(0).uri
 }
+
+/** Pickable document types: PDFs only when the OCR model is loaded and can scan them to text. */
+private fun documentTypes(ocrModel: Boolean): Array<String> =
+    if (ocrModel) arrayOf("text/*", "application/pdf") else arrayOf("text/*")
+
+/** Whether a picked file is a PDF, which is scanned to text rather than folded in verbatim. */
+private fun isPdf(context: Context, uri: Uri): Boolean =
+    context.contentResolver.getType(uri) == "application/pdf"
 
 /**
  * A dictation intent when the device has an activity that handles it, else `null`

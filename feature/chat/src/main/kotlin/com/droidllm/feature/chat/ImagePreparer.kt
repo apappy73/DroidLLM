@@ -35,20 +35,20 @@ internal object ImagePreparer {
         val ratio = MAX_EDGE.toFloat() / longest
         return (width * ratio).toInt().coerceAtLeast(1) to (height * ratio).toInt().coerceAtLeast(1)
     }
+}
 
-    /** Tightly packed RGBA_8888 bytes, `width * height * 4` — exactly what [ImageInput] expects. */
-    private fun Bitmap.toImageInput(): ImageInput {
-        val pixels = IntArray(width * height)
-        getPixels(pixels, 0, width, 0, 0, width, height)
-        val bytes = ByteArray(width * height * 4)
-        var i = 0
-        for (pixel in pixels) {
-            // Bitmap packs a pixel as ARGB_8888; the engine wants the bytes in R,G,B,A order.
-            bytes[i++] = (pixel ushr 16).toByte()
-            bytes[i++] = (pixel ushr 8).toByte()
-            bytes[i++] = pixel.toByte()
-            bytes[i++] = (pixel ushr 24).toByte()
-        }
-        return ImageInput(rgba = bytes, width = width, height = height)
+/** Tightly packed RGBA_8888 bytes, `width * height * 4` — exactly what [ImageInput] expects. */
+internal fun Bitmap.toImageInput(): ImageInput {
+    val pixels = IntArray(width * height)
+    getPixels(pixels, 0, width, 0, 0, width, height)
+    val bytes = ByteArray(width * height * 4)
+    var i = 0
+    for (pixel in pixels) {
+        // Bitmap packs a pixel as ARGB_8888; the engine wants the bytes in R,G,B,A order.
+        bytes[i++] = (pixel ushr 16).toByte()
+        bytes[i++] = (pixel ushr 8).toByte()
+        bytes[i++] = pixel.toByte()
+        bytes[i++] = (pixel ushr 24).toByte()
     }
+    return ImageInput(rgba = bytes, width = width, height = height)
 }

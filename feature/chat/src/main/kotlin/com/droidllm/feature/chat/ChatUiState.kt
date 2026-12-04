@@ -81,6 +81,11 @@ data class ChatUiState(
     val isVisionModel: Boolean = false,
     val projectorLoaded: Boolean = false,
     /**
+     * Whether the loaded model is an OCR model (Unlimited-OCR-2, `deepseekocr` projector). A picked
+     * PDF can only be scanned into text when it is, so the picker offers PDFs only then.
+     */
+    val isOcrModel: Boolean = false,
+    /**
      * Whether the loaded model's template honours `enable_thinking`, so the Thinking toggle is worth
      * showing (`docs/08-improvement-plan.md` §5 D2). False while nothing is loaded.
      */
@@ -102,6 +107,10 @@ data class ChatUiState(
     val editingMessageId: Long? = null,
     val systemPrompt: String = "",
     val attachments: List<ChatAttachment> = emptyList(),
+    /** Whether a picked PDF is being scanned to text; while true the composer is held back. */
+    val scanning: Boolean = false,
+    /** Progress line for the scan in flight ("Scanning page 3 of 10…"), `null` when none is. */
+    val scanProgress: String? = null,
     val generating: Boolean = false,
     /** Whether the current reply is reading its prompt or producing tokens (`docs/08-improvement-plan.md` §2 A2). */
     val phase: GenerationPhase = GenerationPhase.IDLE,
@@ -158,7 +167,7 @@ data class ChatUiState(
 ) {
     val selectedModel: LocalModel? get() = models.firstOrNull { it.id == selectedModelId }
 
-    val canSend: Boolean get() = loaded && !generating && input.isNotBlank()
+    val canSend: Boolean get() = loaded && !generating && !scanning && input.isNotBlank()
 
     /** The persona currently matching [systemPrompt], if it came from the picker unedited. */
     val persona: Persona? get() = PERSONAS.firstOrNull { it.prompt == systemPrompt }

@@ -117,6 +117,13 @@ original untouched. A model that is still downloading must finish first.
   than the share a document may take (65% of the window in a fresh chat, 50% once context has already
   been used), is refused with a popup explaining the limit rather than silently truncated.
   **Attached images are the exception**: they are not persisted (see below).
+- **Scanning a PDF**: when the loaded model is the Unlimited-OCR-2 pair (`deepseekocr`), **Add a
+  document** also accepts a PDF — its MIME types widen from `text/*` to also allow `application/pdf`.
+  Each page is rendered and read by the OCR model once (up to the first 10 pages), and only the
+  recovered text is folded in, so the page images never enter the context and later turns pay nothing
+  for them. A running scan shows **Scanning page N of M…** in the header. Scanning needs the OCR
+  model's projector and the app holds one model at a time, so a PDF picked with any other model
+  loaded is refused with "Load the OCR model to read a PDF."
 - **Runtime & context**: a **Runtime settings** screen edits the load-time knobs — decode threads, the
   context window and the KV-cache "Save memory" preset (off / `Q8_0` / 2-bit) — and applies them by
   reloading the model (`docs/04-engine-api.md` §3); a

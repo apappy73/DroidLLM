@@ -27,6 +27,10 @@ object ProjectorSupport {
         // (`engine/impl/llamacpp-patches/lfm3.patch`); its mmproj carries the family under
         // `clip.vision.projector_type` (docs/01-gguf-parser.md §10.4).
         "lfm3vl" to setOf("lfm3"),
+        // Unlimited-OCR-2 is ported into the pinned fork as a build patch
+        // (`engine/impl/llamacpp-patches/unlimited-ocr2.patch`); its mmproj reports
+        // `clip.projector_type = deepseekocr` (value captured from the real file).
+        "deepseekocr" to setOf("unlimited-ocr2"),
     )
 
     /** The projector families this build can load. */
