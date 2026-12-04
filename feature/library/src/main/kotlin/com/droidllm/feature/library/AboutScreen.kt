@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,18 +37,19 @@ import androidx.compose.ui.unit.sp
 
 /**
  * About (`docs/06-ux-flows.md` §1). Reports what is running where: the app build, the Android and
- * hardware it is installed on, and the engine and libraries this build links against.
+ * hardware it is installed on, the engine and libraries this build links against, and the
+ * open-source licenses they ship under.
  */
 @Composable
-fun AboutRoute(onBack: () -> Unit) {
+fun AboutRoute(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     val context = LocalContext.current
     // The version and device facts cannot change while the process lives, so read them once.
     val info = remember { readAboutInfo(context) }
-    AboutScreen(info = info, onBack = onBack)
+    AboutScreen(info = info, onBack = onBack, onOpenLicenses = onOpenLicenses)
 }
 
 @Composable
-internal fun AboutScreen(info: AboutInfo, onBack: () -> Unit) {
+internal fun AboutScreen(info: AboutInfo, onBack: () -> Unit, onOpenLicenses: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -88,8 +90,6 @@ internal fun AboutScreen(info: AboutInfo, onBack: () -> Unit) {
 
             SectionLabel("System", null)
             InfoCard {
-                InfoRow("App version", "${info.versionName} (${info.versionCode})")
-                HorizontalDivider(color = PanelStroke)
                 InfoRow("Android", "${info.androidRelease} (API ${info.sdkInt})")
                 HorizontalDivider(color = PanelStroke)
                 InfoRow("Device", info.device)
@@ -102,6 +102,39 @@ internal fun AboutScreen(info: AboutInfo, onBack: () -> Unit) {
                 info.libraries.forEachIndexed { index, library ->
                     if (index > 0) HorizontalDivider(color = PanelStroke)
                     InfoRow(library.name, library.version)
+                }
+            }
+
+            SectionLabel("Open source", null)
+            InfoCard {
+                info.licenses.forEachIndexed { index, license ->
+                    if (index > 0) HorizontalDivider(color = PanelStroke)
+                    InfoRow(license.name, license.license)
+                }
+                HorizontalDivider(color = PanelStroke)
+                Text(
+                    "llama.cpp and ggml are © 2023–2026 The ggml authors, used under the MIT " +
+                        "license; all other components are used under the Apache License 2.0.",
+                    modifier = Modifier.padding(vertical = 11.dp),
+                    color = MutedText,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                )
+                HorizontalDivider(color = PanelStroke)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenLicenses)
+                        .padding(vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Full license texts",
+                        modifier = Modifier.weight(1f),
+                        color = PrimaryText,
+                        fontSize = 13.sp,
+                    )
+                    Text("›", color = MutedText, fontSize = 16.sp)
                 }
             }
 
@@ -213,9 +246,13 @@ internal data class AboutInfo(
     val device: String,
     val abi: String,
     val libraries: List<LibraryEntry>,
+    val licenses: List<LicenseEntry>,
 )
 
 internal data class LibraryEntry(val name: String, val version: String)
+
+/** An open-source project bundled in the shipped binary, with the license it is used under. */
+internal data class LicenseEntry(val name: String, val license: String)
 
 /**
  * The engine and libraries this build links against. Version values mirror
@@ -237,6 +274,20 @@ private val Libraries = listOf(
     LibraryEntry("kotlinx.coroutines", "1.10.2"),
 )
 
+/**
+ * The licenses of the open-source projects bundled in the shipped binary. The native engine
+ * (llama.cpp's fork and ggml) is MIT; the Android, Kotlin and HTTP runtime pieces are Apache-2.0.
+ * Kept in step with [Libraries] — add an entry when a bundled dependency changes license.
+ */
+private val Licenses = listOf(
+    LicenseEntry("llama.cpp (PrismML fork)", "MIT"),
+    LicenseEntry("ggml · CPU + Vulkan", "MIT"),
+    LicenseEntry("Vulkan-Headers", "Apache-2.0"),
+    LicenseEntry("Kotlin & kotlinx", "Apache-2.0"),
+    LicenseEntry("AndroidX, Compose & Material 3", "Apache-2.0"),
+    LicenseEntry("OkHttp", "Apache-2.0"),
+)
+
 private fun readAboutInfo(context: Context): AboutInfo {
     val pkg = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0)
@@ -249,5 +300,6 @@ private fun readAboutInfo(context: Context): AboutInfo {
         device = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
         abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown",
         libraries = Libraries,
+        licenses = Licenses,
     )
 }

@@ -31,6 +31,7 @@ import com.droidllm.feature.chat.ContextRoute
 import com.droidllm.feature.chat.RuntimeRoute
 import com.droidllm.feature.chat.rememberChatViewModel
 import com.droidllm.feature.library.AboutRoute
+import com.droidllm.feature.library.LicensesRoute
 import com.droidllm.feature.library.ModelRepositoryRoute
 import com.droidllm.feature.library.SettingsRoute
 import com.droidllm.feature.library.StorageManagerRoute
@@ -170,7 +171,13 @@ private fun DroidLlmNav(container: AppContainer) {
             )
         }
         composable(Destination.ABOUT) {
-            AboutRoute(onBack = { navController.popBackStack() })
+            AboutRoute(
+                onBack = { navController.popBackStack() },
+                onOpenLicenses = { navController.navigate(Destination.LICENSES) },
+            )
+        }
+        composable(Destination.LICENSES) {
+            LicensesRoute(onBack = { navController.popBackStack() })
         }
     }
 }
@@ -183,4 +190,5 @@ private object Destination {
     const val STORAGE = "storage"
     const val SETTINGS = "settings"
     const val ABOUT = "about"
+    const val LICENSES = "licenses"
 }
