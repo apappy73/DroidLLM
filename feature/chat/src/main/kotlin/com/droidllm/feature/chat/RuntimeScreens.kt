@@ -108,14 +108,16 @@ fun RuntimeSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = state.selectedModel?.displayName ?: "No model selected",
+                text = state.selectedTarget?.displayName ?: "No model selected",
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = if (state.loaded) {
-                    "Loaded with ${state.contextLength} tokens of context."
-                } else {
-                    "Load a model to apply these; they are read when a model loads."
+                text = when {
+                    // A remote target has no local load-time knobs (decision: remote context is
+                    // unlimited); these settings apply to the on-device models only.
+                    state.isRemoteTarget -> "This model runs on the provider; these settings apply to on-device models."
+                    state.loaded -> "Loaded with ${state.contextLength} tokens of context."
+                    else -> "Load a model to apply these; they are read when a model loads."
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -311,10 +313,10 @@ fun ContextInspectorScreen(state: ChatUiState, onBack: () -> Unit) {
                 navigationIcon = { TextButton(onClick = onBack) { Text("Back") } },
                 title = {
                     Text(
-                        text = if (max > 0) {
-                            "Context · $used / $max tokens"
-                        } else {
-                            "Context Inspector"
+                        text = when {
+                            max > 0 -> "Context · $used / $max tokens"
+                            state.isRemoteTarget -> "Context · $used tokens used"
+                            else -> "Context Inspector"
                         },
                     )
                 },
@@ -328,30 +330,40 @@ fun ContextInspectorScreen(state: ChatUiState, onBack: () -> Unit) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (max <= 0) {
+            if (max <= 0 && !state.isRemoteTarget) {
                 Text("Load a model to inspect its context window.")
                 return@Column
             }
 
-            val fraction = (used.toFloat() / max).coerceIn(0f, 1f)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(12.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
+            if (max > 0) {
+                val fraction = (used.toFloat() / max).coerceIn(0f, 1f)
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(fraction)
-                        .fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.primary),
+                        .fillMaxWidth()
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+                Text(
+                    text = "${(fraction * 100).roundToInt()}% used · ${max - used} tokens free",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                // A remote target declares no window (decision: remote context is unlimited), so there
+                // is no bar to fill; the provider reports when a prompt grows past what it accepts.
+                Text(
+                    text = "This model runs on the provider and declares no context window, so there " +
+                        "is no bar to fill. The figures below are from the last completed run.",
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            Text(
-                text = "${(fraction * 100).roundToInt()}% used · ${max - used} tokens free",
-                style = MaterialTheme.typography.bodyMedium,
-            )
 
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(

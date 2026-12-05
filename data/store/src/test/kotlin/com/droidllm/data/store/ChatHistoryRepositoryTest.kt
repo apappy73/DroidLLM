@@ -41,18 +41,18 @@ class ChatHistoryRepositoryTest {
     fun tearDown() = db.close()
 
     @Test
-    fun `create stores the chat with its persona and model`() = runTest {
-        val id = repository.create(title = "Hello", modelId = 7L, systemPrompt = "Be brief")
+    fun `create stores the chat with its persona and target`() = runTest {
+        val id = repository.create(title = "Hello", targetKey = "local:7", systemPrompt = "Be brief")
 
         val stored = repository.findConversation(id)!!
         assertEquals("Hello", stored.title)
-        assertEquals(7L, stored.modelId)
+        assertEquals("local:7", stored.targetKey)
         assertEquals("Be brief", stored.systemPrompt)
     }
 
     @Test
     fun `appendMessage keeps the transcript in send order`() = runTest {
-        val id = repository.create(title = "T", modelId = null, systemPrompt = "")
+        val id = repository.create(title = "T", targetKey = null, systemPrompt = "")
 
         repository.appendMessage(id, MessageRole.USER, "hi")
         repository.appendMessage(id, MessageRole.ASSISTANT, "hello")
@@ -68,7 +68,7 @@ class ChatHistoryRepositoryTest {
 
     @Test
     fun `updateMessage rewrites a streamed reply in place`() = runTest {
-        val id = repository.create(title = "T", modelId = null, systemPrompt = "")
+        val id = repository.create(title = "T", targetKey = null, systemPrompt = "")
         val replyId = repository.appendMessage(id, MessageRole.ASSISTANT, "")
 
         repository.updateMessage(replyId, "the finished answer")
@@ -78,7 +78,7 @@ class ChatHistoryRepositoryTest {
 
     @Test
     fun `deleteMessagesFrom drops the turn and everything after it`() = runTest {
-        val id = repository.create(title = "T", modelId = null, systemPrompt = "")
+        val id = repository.create(title = "T", targetKey = null, systemPrompt = "")
         repository.appendMessage(id, MessageRole.USER, "first")
         val replyId = repository.appendMessage(id, MessageRole.ASSISTANT, "answer")
         repository.appendMessage(id, MessageRole.USER, "second")
@@ -90,7 +90,7 @@ class ChatHistoryRepositoryTest {
 
     @Test
     fun `deleting a chat cascades its messages away`() = runTest {
-        val id = repository.create(title = "T", modelId = null, systemPrompt = "")
+        val id = repository.create(title = "T", targetKey = null, systemPrompt = "")
         repository.appendMessage(id, MessageRole.USER, "hi")
 
         repository.delete(id)
@@ -101,9 +101,9 @@ class ChatHistoryRepositoryTest {
 
     @Test
     fun `the drawer lists the most recently touched chat first`() = runTest {
-        val older = repository.create(title = "older", modelId = null, systemPrompt = "")
+        val older = repository.create(title = "older", targetKey = null, systemPrompt = "")
         now = Instant.ofEpochMilli(2_000)
-        val newer = repository.create(title = "newer", modelId = null, systemPrompt = "")
+        val newer = repository.create(title = "newer", targetKey = null, systemPrompt = "")
 
         assertEquals(listOf(newer, older), repository.observeConversations().first().map { it.id })
 
@@ -116,15 +116,15 @@ class ChatHistoryRepositoryTest {
 
     @Test
     fun `rename and setSystemPrompt are remembered`() = runTest {
-        val id = repository.create(title = "untitled", modelId = null, systemPrompt = "")
+        val id = repository.create(title = "untitled", targetKey = null, systemPrompt = "")
 
         repository.rename(id, "Trip planning")
         repository.setSystemPrompt(id, "Answer in bullet points")
-        repository.setModel(id, 42L)
+        repository.setTarget(id, "local:42")
 
         val stored = repository.findConversation(id)!!
         assertEquals("Trip planning", stored.title)
         assertEquals("Answer in bullet points", stored.systemPrompt)
-        assertEquals(42L, stored.modelId)
+        assertEquals("local:42", stored.targetKey)
     }
 }

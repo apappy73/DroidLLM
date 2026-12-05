@@ -76,13 +76,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.droidllm.core.model.ChatTarget
 import com.droidllm.core.model.Conversation
 import com.droidllm.core.model.DeviceProfile
 import com.droidllm.core.model.MessageRole
-import com.droidllm.data.sources.LocalFileSource
 import com.droidllm.data.store.AppSettingsRepository
 import com.droidllm.data.store.ChatHistoryRepository
 import com.droidllm.data.store.LocalModelRepository
+import com.droidllm.data.store.RemoteProviderRepository
 import com.droidllm.data.store.RuntimeSettingsRepository
 import java.io.File
 
@@ -106,8 +107,8 @@ fun rememberChatViewModel(
     repository: LocalModelRepository,
     history: ChatHistoryRepository,
     runtime: RuntimeSettingsRepository,
-    localFiles: LocalFileSource,
-    engines: EngineSet,
+    backends: ChatBackends,
+    remoteProviders: RemoteProviderRepository,
     appSettings: AppSettingsRepository,
     device: () -> DeviceProfile,
     thermalMonitor: ThermalMonitor,
@@ -119,9 +120,9 @@ fun rememberChatViewModel(
             repository = repository,
             history = history,
             runtime = runtime,
-            localFiles = localFiles,
             resolver = context.contentResolver,
-            engines = engines,
+            backends = backends,
+            remoteProviders = remoteProviders,
             appSettings = appSettings,
             device = device,
             thermalMonitor = thermalMonitor,
@@ -147,7 +148,7 @@ fun ChatRoute(
 
     ChatScreen(
         state = state,
-        onModelSelected = viewModel::onModelSelected,
+        onTargetSelected = viewModel::onTargetSelected,
         onOpenRepository = onOpenRepository,
         onOpenProviders = onOpenProviders,
         onOpenSettings = onOpenSettings,
@@ -189,7 +190,7 @@ fun ChatRoute(
 @Composable
 fun ChatScreen(
     state: ChatUiState,
-    onModelSelected: (Long) -> Unit,
+    onTargetSelected: (String) -> Unit,
     onOpenRepository: () -> Unit,
     onOpenProviders: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -347,7 +348,7 @@ fun ChatScreen(
                 ChatHeader(
                     state = state,
                     onOpenMenu = { onHistoryOpenChange(true) },
-                    onModelSelected = onModelSelected,
+                    onTargetSelected = onTargetSelected,
                     onOpenContext = onOpenContext,
                 )
 
@@ -475,7 +476,7 @@ fun ChatScreen(
 private fun ChatHeader(
     state: ChatUiState,
     onOpenMenu: () -> Unit,
-    onModelSelected: (Long) -> Unit,
+    onTargetSelected: (String) -> Unit,
     onOpenContext: () -> Unit,
 ) {
     val contextFraction = if (state.contextLength > 0) {
@@ -496,7 +497,7 @@ private fun ChatHeader(
             }
             ModelPicker(
                 state = state,
-                onModelSelected = onModelSelected,
+                onTargetSelected = onTargetSelected,
                 modifier = Modifier.weight(1f),
             )
             TextButton(
@@ -527,6 +528,9 @@ private fun ChatHeader(
                     ?: "Generating…"
                 GenerationPhase.IDLE -> state.stats ?: when {
                     state.loading -> "Preparing your model…"
+                    // A remote target has no local window (decision: remote context is unlimited).
+                    state.isRemoteTarget && state.loaded ->
+                        "Cloud · ${state.selectedTarget?.displayName ?: "provider model"}"
                     state.loaded -> "On-device · ${state.contextLength} token context"
                     else -> "On-device · choose a model to begin"
                 }
@@ -544,7 +548,7 @@ private fun ChatHeader(
 @Composable
 private fun ModelPicker(
     state: ChatUiState,
-    onModelSelected: (Long) -> Unit,
+    onTargetSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -571,7 +575,7 @@ private fun ModelPicker(
                     style = MaterialTheme.typography.labelSmall,
                 )
                 Text(
-                    text = state.selectedModel?.displayName ?: "Choose a model",
+                    text = state.selectedTarget?.displayName ?: "Choose a model",
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -581,15 +585,29 @@ private fun ModelPicker(
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            if (state.models.isEmpty()) {
+            if (state.targets.isEmpty()) {
                 DropdownMenuItem(text = { Text("No models in the library") }, onClick = {}, enabled = false)
             }
-            state.models.forEach { model ->
+            // One list of every target — the on-device library and each provider's models — each row
+            // carrying its source badge (`docs/09-remote-providers.md` §6).
+            state.targets.forEach { target ->
                 DropdownMenuItem(
-                    text = { Text(model.displayName) },
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(target.displayName)
+                            Text(
+                                text = if (target.isRemote) "cloud" else "device",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
                     onClick = {
                         expanded = false
-                        onModelSelected(model.id)
+                        onTargetSelected(target.id)
                     },
                 )
             }
@@ -748,7 +766,9 @@ private fun HistoryDrawer(
                         "Adjust how varied answers are",
                         onOpenSampling,
                     )
-                    if (state.isVisionModel && state.loaded) {
+                    // The photo-detail budget and the projector's memory are local concerns; a remote
+                    // target has no projector, so this is offered only on-device (§7).
+                    if (state.isVisionModel && state.loaded && !state.isRemoteTarget) {
                         DrawerAction(
                             "Image settings",
                             "Photo detail and memory",

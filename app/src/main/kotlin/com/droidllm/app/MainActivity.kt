@@ -106,8 +106,8 @@ private fun DroidLlmNav(container: AppContainer) {
         repository = container.repository,
         history = container.chatHistory,
         runtime = container.runtimeSettings,
-        localFiles = container.localFiles,
-        engines = container.engines,
+        backends = container.chatBackends,
+        remoteProviders = container.remoteProviders,
         appSettings = container.appSettings,
         device = container::device,
         thermalMonitor = container.thermalMonitor,
@@ -150,12 +150,12 @@ private fun DroidLlmNav(container: AppContainer) {
         composable(Destination.REPOSITORY) {
             ModelRepositoryRoute(
                 viewModel = library,
-                loadedModelId = chatState.selectedModelId.takeIf { chatState.loaded },
+                loadedModelId = chatState.loadedLocalModelId,
                 onBack = { navController.popBackStack() },
                 onOpenStorage = { navController.navigate(Destination.STORAGE) },
                 onOpenSettings = { navController.navigate(Destination.SETTINGS) },
                 onLoadModel = { id ->
-                    chat.loadModel(id)
+                    chat.loadLocalModel(id)
                     navController.popBackStack(Destination.CHAT, inclusive = false)
                 },
                 onBeforeRemove = chat::beforeRemovingModel,

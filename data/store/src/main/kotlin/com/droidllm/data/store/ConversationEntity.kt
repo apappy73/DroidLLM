@@ -13,8 +13,8 @@ import androidx.room.PrimaryKey
 data class ConversationEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val title: String,
-    /** The model last sent with, or `null`; not a foreign key, so deleting a model keeps the chat. */
-    val modelId: Long? = null,
+    /** The chat target last sent with, or `null`; not a foreign key, so deleting a model keeps the chat. */
+    val targetKey: String? = null,
     /** Persona / system instruction for this chat. */
     val systemPrompt: String = "",
     val createdAt: Long,

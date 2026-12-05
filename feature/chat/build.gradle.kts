@@ -31,6 +31,8 @@ dependencies {
     api(project(":core:model"))
     // Session / InferenceEngine / Prompt / SamplingParams drive the chat.
     api(project(":engine:api"))
+    // RemoteChatBackend opens a RemoteSession through the RemoteEngine (docs/09-remote-providers.md §2).
+    implementation(project(":engine:remote"))
     // The chat ViewModel's constructor takes the library and the header reader, so they are API.
     api(project(":data:store"))
     api(project(":data:sources"))

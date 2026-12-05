@@ -26,7 +26,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RemoteProviderEntity::class,
         RemoteProviderModelEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = false,
 )
 abstract class DroidLlmDatabase : RoomDatabase() {
@@ -198,6 +198,24 @@ abstract class DroidLlmDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Replaces the conversation's `modelId` with a `targetKey` (`docs/09-remote-providers.md` §6,
+         * decision R11), so a chat remembers a local **or** remote model — `"local:42"`,
+         * `"remote:3:gpt-4o"`. Every existing row is a local model, so its key is derived from the
+         * old column before it is dropped. The column is nullable, so a chat with no model stays
+         * `null`.
+         */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `conversations` ADD COLUMN `targetKey` TEXT")
+                db.execSQL(
+                    "UPDATE `conversations` SET `targetKey` = 'local:' || `modelId` " +
+                        "WHERE `modelId` IS NOT NULL",
+                )
+                db.execSQL("ALTER TABLE `conversations` DROP COLUMN `modelId`")
+            }
+        }
+
         fun create(context: Context): DroidLlmDatabase =
             Room.databaseBuilder(context.applicationContext, DroidLlmDatabase::class.java, NAME)
                 .addMigrations(
@@ -211,6 +229,7 @@ abstract class DroidLlmDatabase : RoomDatabase() {
                     MIGRATION_8_9,
                     MIGRATION_9_10,
                     MIGRATION_10_11,
+                    MIGRATION_11_12,
                 )
                 .build()
     }

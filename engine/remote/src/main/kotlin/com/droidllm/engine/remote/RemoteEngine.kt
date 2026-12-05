@@ -100,8 +100,6 @@ class RemoteEngine(
                 return@flow
             }
 
-            val call = http.newCall(request)
-            remote.attach(call)
             val state = RunState(System.nanoTime())
 
             coroutineScope {
@@ -111,7 +109,7 @@ class RemoteEngine(
                 // different context).
                 val events = Channel<GenerateEvent>(Channel.UNLIMITED)
                 val producer = launch(Dispatchers.IO) {
-                    drain(remote, call, params, state, events)
+                    drain(remote, request, params, state, events)
                 }
 
                 try {
@@ -119,11 +117,10 @@ class RemoteEngine(
                 } catch (cancellation: CancellationException) {
                     // The collector went away (a new generation started); abort the blocked read so
                     // the connection is not left open. The producer's own failure is discarded.
-                    call.cancel()
+                    remote.cancel()
                     throw cancellation
                 } finally {
                     producer.cancel()
-                    remote.detach(call)
                 }
             }
         }
@@ -154,32 +151,51 @@ class RemoteEngine(
     /**
      * Runs on the IO dispatcher: sends the request, then turns the SSE body into events. Always
      * closes [events] so the collecting flow terminates.
+     *
+     * A provider can fail one request with a transient status and serve the next, so a first attempt
+     * that comes back retryable is silently sent once more (§3.2); nothing has been emitted yet, so
+     * the retry is invisible and cannot duplicate output. The run owns its calls, attaching each so
+     * [RemoteSession.cancel] aborts the one in flight.
      */
     private fun drain(
         session: RemoteSession,
-        call: Call,
+        request: Request,
         params: SamplingParams,
         state: RunState,
         events: SendChannel<GenerateEvent>,
     ) {
+        var call: Call? = null
         try {
-            call.execute().use { response ->
-                if (!response.isSuccessful) {
-                    val detail = response.peekBody(ERROR_BODY_LIMIT).string()
-                    events.trySend(GenerateEvent.Failed(errorForStatus(response.code, detail)))
-                    return
+            var attempt = 0
+            while (true) {
+                val started = http.newCall(request)
+                call = started
+                session.attach(started)
+                var retry = false
+                started.execute().use { response ->
+                    if (response.isSuccessful) {
+                        val source = response.body?.source()
+                        if (source == null) {
+                            events.trySend(GenerateEvent.Failed(EngineError.RemoteBadResponse))
+                            return
+                        }
+                        // The request is accepted, so work has begun; the exact prompt count only
+                        // arrives with a usage chunk, hence 0 here (`docs/09-remote-providers.md` §3).
+                        events.trySend(GenerateEvent.Started(promptTokens = 0))
+                        val reason = pump(source, params, state, events)
+                        events.trySend(GenerateEvent.Stats(state.promptTokens, state.outputTokens(), state.tokensPerSec()))
+                        events.trySend(GenerateEvent.Finished(reason))
+                        return
+                    }
+                    if (attempt == 0 && !session.cancelled && isTransientStatus(response.code)) {
+                        retry = true
+                    } else {
+                        val detail = response.peekBody(ERROR_BODY_LIMIT).string()
+                        events.trySend(GenerateEvent.Failed(errorForStatus(response.code, detail)))
+                    }
                 }
-                val source = response.body?.source()
-                if (source == null) {
-                    events.trySend(GenerateEvent.Failed(EngineError.RemoteBadResponse))
-                    return
-                }
-                // The request is accepted, so work has begun; the exact prompt count only arrives
-                // with a usage chunk, hence 0 here (`docs/09-remote-providers.md` §3).
-                events.trySend(GenerateEvent.Started(promptTokens = 0))
-                val reason = pump(source, params, state, events)
-                events.trySend(GenerateEvent.Stats(state.promptTokens, state.outputTokens(), state.tokensPerSec()))
-                events.trySend(GenerateEvent.Finished(reason))
+                if (!retry) return
+                attempt++
             }
         } catch (failure: IOException) {
             if (session.cancelled) {
@@ -196,6 +212,7 @@ class RemoteEngine(
         } catch (unexpected: Throwable) {
             events.trySend(GenerateEvent.Failed(EngineError.RemoteBadResponse))
         } finally {
+            call?.let(session::detach)
             events.close()
         }
     }
@@ -405,6 +422,12 @@ internal fun errorForStatus(code: Int, body: String): EngineError {
         else -> EngineError.RemoteBadResponse
     }
 }
+
+/**
+ * Whether a status is worth one silent retry: a gateway 5xx, or a 408/425 that says "not now". A 429
+ * is excluded on purpose — a rate limit needs a wait, and its own message already tells the user so.
+ */
+private fun isTransientStatus(code: Int): Boolean = code == 408 || code == 425 || code in 500..599
 
 /** Maps the terminal `finish_reason` to why the stream stopped (`docs/09-remote-providers.md` §3). */
 internal fun stopReasonFor(finishReason: String?, stop: List<String>): StopReason = when (finishReason) {

@@ -6,34 +6,22 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.droidllm.core.model.AccelerationMode
+import com.droidllm.core.model.ChatTarget
 import com.droidllm.core.model.ConversationMessage
 import com.droidllm.core.model.DeviceProfile
-import com.droidllm.core.model.EnginePlan
-import com.droidllm.core.model.FileRole
-import com.droidllm.core.model.GgufInfo
-import com.droidllm.core.model.KvCacheMode
-import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.MessageRole
-import com.droidllm.core.model.ModelRouter
-import com.droidllm.core.model.RouteRequest
-import com.droidllm.core.model.RouterError
 import com.droidllm.core.model.RuntimeSettings
 import com.droidllm.core.model.ThermalPressure
-import com.droidllm.data.sources.LocalFileSource
 import com.droidllm.data.store.AppSettingsRepository
 import com.droidllm.data.store.ChatHistoryRepository
 import com.droidllm.data.store.LocalModelRepository
+import com.droidllm.data.store.RemoteProviderRepository
 import com.droidllm.data.store.RuntimeSettingsRepository
 import com.droidllm.engine.api.ChatTurn
 import com.droidllm.engine.api.EngineError
 import com.droidllm.engine.api.EngineException
 import com.droidllm.engine.api.GenerateEvent
 import com.droidllm.engine.api.ImageInput
-import com.droidllm.engine.api.InferenceEngine
-import com.droidllm.engine.api.KvCacheType
-import com.droidllm.engine.api.LoadParams
-import com.droidllm.engine.api.LoadedModel
 import com.droidllm.engine.api.Prompt
 import com.droidllm.engine.api.SamplingParams
 import kotlinx.coroutines.CancellationException
@@ -41,34 +29,28 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * The two engine implementations behind the one contract the UI never branches on
- * (`docs/04-engine-api.md` §1): the router's plan picks which one runs.
- */
-class EngineSet(
-    val text: InferenceEngine,
-    val vision: InferenceEngine,
-) {
-    fun forPlan(plan: EnginePlan): InferenceEngine =
-        if (plan is EnginePlan.Vision) vision else text
-}
-
 /** Longest generated title taken from a first message before it is cut with an ellipsis. */
 private const val TITLE_MAX_LENGTH = 40
 
-/** Decode threads a warmed-up or power-strapped device is held to until it recovers (`§4.3 C3`). */
-private const val THROTTLED_DECODE_THREADS = 4
-
-/** Share of the context a document may take in a fresh chat, and once context has been used. */
+/**
+ * Share of the context a document may take in a fresh chat, and once context has been used. These
+ * budgets are local only: a remote target declares no window (decision: remote context is unlimited)
+ * and folds documents in unchecked.
+ */
 private const val FRESH_CONTEXT_FRACTION = 0.65
 private const val ONGOING_CONTEXT_FRACTION = 0.50
 
-/** The allowlisted OCR projector (`docs/02-router.md` §3); only its LM can scan a PDF to text. */
-private const val OCR_PROJECTOR = "deepseekocr"
+/**
+ * Most characters read from a document attached on a remote target. Remote context is unlimited, so
+ * this is only a memory guard on the composer, not a context budget — a longer file is refused rather
+ * than loaded whole.
+ */
+private const val REMOTE_DOCUMENT_CHARS = 262_144
 
 /** mtmd's image placeholder (`mtmd_default_marker()`), which the Unlimited-OCR-2 projector uses. */
 private const val IMAGE_MARKER = "<__media__>"
@@ -84,40 +66,31 @@ private const val OCR_PAGE_PROMPT = "<PAGE>${IMAGE_MARKER}Multi page parsing."
 /** OCR is transcription, so it is sampled greedily rather than with the chat defaults. */
 private val OCR_SAMPLING = SamplingParams(temperature = 0f, topK = 1, topP = 1f)
 
-/**
- * Maps the domain KV-cache preset (`core/model`) onto the engine's cache type
- * (`docs/08-improvement-plan.md` §5.3 D5); the two enums are kept separate so the domain does not
- * depend on the engine module.
- */
-private fun KvCacheMode.toEngineKvType(): KvCacheType = when (this) {
-    KvCacheMode.F16 -> KvCacheType.F16
-    KvCacheMode.Q8_0 -> KvCacheType.Q8_0
-    KvCacheMode.PQ2_0M -> KvCacheType.PQ2_0M
-}
-
 /** The text file offered for a scan of [name]: the PDF's own name with a `.txt` extension. */
 private fun ocrFileName(name: String): String = name.substringBeforeLast('.', name) + ".txt"
 
 /**
- * Drives one chat (`docs/06-ux-flows.md` §4): pick a library model, route it, load it on the right
- * engine, stream a reply, and expose the vision/sampler controls.
+ * Drives one chat (`docs/06-ux-flows.md` §4): pick a target (on-device or remote), open it through
+ * the right [ChatBackend], stream a reply, and expose the vision/sampler controls.
  *
  * The conversation is multi-turn: every send resends the whole transcript to the engine, which
  * renders it through the model's chat template, so earlier turns shape the reply
  * (`docs/04-engine-api.md` §1). The transcript is mirrored into [ChatHistoryRepository], so a chat
  * survives process death and can be reopened from the history drawer.
  *
- * The UI stays engine-agnostic: [route] decides text vs vision and [EngineSet] hands back the engine
- * that can execute the plan.
+ * The UI stays target-agnostic: [ChatBackends.forTarget] hands back the backend that can open the
+ * selected target, and everything downstream of `generate` is the same flow either way
+ * (`docs/09-remote-providers.md` §2).
  */
 class ChatViewModel(
     context: Context,
     private val repository: LocalModelRepository,
     private val history: ChatHistoryRepository,
     private val runtime: RuntimeSettingsRepository,
-    private val localFiles: LocalFileSource,
     private val resolver: ContentResolver,
-    private val engines: EngineSet,
+    private val backends: ChatBackends,
+    /** Read so the picker lists every provider's cached models alongside the library (§6). */
+    private val remoteProviders: RemoteProviderRepository,
     private val appSettings: AppSettingsRepository,
     /** Read per load so the router sees the device's RAM as it is now, not as it was at startup. */
     private val device: () -> DeviceProfile,
@@ -134,8 +107,8 @@ class ChatViewModel(
     /** The latest thermal/battery reading; read at load time to decide how many decode threads to use. */
     private var pressure = ThermalPressure()
 
-    private var loadedModel: LoadedModel? = null
-    private var activeEngine: InferenceEngine? = null
+    private var activeBackend: ChatBackend? = null
+    private var active: OpenResult? = null
     private var generateJob: Job? = null
 
     /** Whether the newest saved chat has been reopened; only the first load should do it. */
@@ -143,18 +116,29 @@ class ChatViewModel(
 
     init {
         viewModelScope.launch {
-            repository.observeAll()
-                // Projector rows are managed through their LM's pairing, never chatted with directly.
-                .map { models -> models.filter { it.projectorType == null } }
-                .collect { models ->
-                    _state.update { current ->
-                        val stillSelected = models.any { it.id == current.selectedModelId }
-                        current.copy(
-                            models = models,
-                            selectedModelId = if (stillSelected) current.selectedModelId else null,
-                        )
+            combine(
+                repository.observeAll()
+                    // Projector rows are managed through their LM's pairing, never chatted with directly.
+                    .map { models -> models.filter { it.projectorType == null } },
+                remoteProviders.observeProviders(),
+                remoteProviders.observeModels(),
+            ) { models, providers, remoteModels ->
+                // One list: the on-device library first, then each provider's cached models
+                // (`docs/09-remote-providers.md` §6).
+                val byProvider = remoteModels.groupBy { it.providerId }
+                models.map { ChatTarget.Local(it) } +
+                    providers.flatMap { provider ->
+                        byProvider[provider.id].orEmpty().map { ChatTarget.Remote(provider, it) }
                     }
+            }.collect { targets ->
+                _state.update { current ->
+                    val stillSelected = targets.any { it.id == current.selectedTargetId }
+                    current.copy(
+                        targets = targets,
+                        selectedTargetId = if (stillSelected) current.selectedTargetId else null,
+                    )
                 }
+            }
         }
         viewModelScope.launch {
             history.observeConversations().collect { conversations ->
@@ -199,40 +183,50 @@ class ChatViewModel(
 
     // --- model lifecycle -------------------------------------------------------------------------
 
-    fun onModelSelected(id: Long) {
-        if (_state.value.selectedModelId == id) return
-        _state.update { it.copy(selectedModelId = id) }
+    fun onTargetSelected(id: String) {
+        if (_state.value.selectedTargetId == id) return
+        _state.update { it.copy(selectedTargetId = id) }
         val conversationId = _state.value.conversationId
-        if (conversationId != null) viewModelScope.launch { history.setModel(conversationId, id) }
+        // The chat remembers what it was last sent with, so reopening it restores the same target;
+        // the key holds either kind of target (`docs/09-remote-providers.md` §4, decision R11).
+        if (conversationId != null) viewModelScope.launch { history.setTarget(conversationId, id) }
         loadSelected()
     }
 
-    /** Loads a model selected from the repository, including one already selected but unloaded. */
-    fun loadModel(id: Long) {
-        if (_state.value.selectedModelId != id) {
-            onModelSelected(id)
+    /** Loads a target selected from the repository, including one already selected but unloaded. */
+    fun loadTarget(id: String) {
+        if (_state.value.selectedTargetId != id) {
+            onTargetSelected(id)
         } else if (!_state.value.loaded && !_state.value.loading) {
             loadSelected()
         }
     }
 
     /**
-     * Releases an active session before the library removes its backing files. [after] runs only
-     * once the model is no longer held by the engine.
+     * Loads an on-device model picked in the library. The library knows a model by its row id, so
+     * this builds the [ChatTarget] key for it (`docs/06-ux-flows.md` §4).
+     */
+    fun loadLocalModel(id: Long) = loadTarget(ChatTarget.localId(id))
+
+    /**
+     * Releases an active session before the library removes the backing files of local model [id].
+     * [after] runs only once the model is no longer held by the engine. A remote target is never the
+     * one being removed, so it passes straight through.
      */
     fun beforeRemovingModel(id: Long, after: () -> Unit) {
-        if (_state.value.selectedModelId != id) {
+        val selected = _state.value.selectedTarget
+        if (selected !is ChatTarget.Local || selected.model.id != id) {
             after()
             return
         }
         viewModelScope.launch {
             unloadInternal()
-            _state.update { it.copy(selectedModelId = null) }
+            _state.update { it.copy(selectedTargetId = null) }
             after()
         }
     }
 
-    /** Loads (or reloads) the selected model on the engine its plan routes to. */
+    /** Loads (or reloads) the selected target through the backend that can open it. */
     fun loadSelected() {
         loadInternal(tryAnyway = false)
     }
@@ -247,21 +241,14 @@ class ChatViewModel(
     }
 
     private fun loadInternal(tryAnyway: Boolean) {
-        val modelId = _state.value.selectedModelId ?: return
+        val target = _state.value.selectedTarget ?: return
         viewModelScope.launch {
             unloadInternal()
             _state.update {
                 it.copy(loading = true, error = null, warnings = emptyList(), canTryAnyway = false)
             }
 
-            val model = repository.findById(modelId)
-            if (model == null) {
-                _state.update { it.copy(loading = false, error = "This model is no longer in the library.") }
-                return@launch
-            }
-
-            // Read the device now: it feeds both the router's memory check and the acceleration
-            // ladder the load's layer count comes from (`docs/08-improvement-plan.md` §2 A3).
+            // Read the device now so the acceleration ladder reflects it (`docs/08-improvement-plan.md` §2 A3).
             val profile = device()
             _state.update {
                 it.copy(
@@ -269,68 +256,43 @@ class ChatViewModel(
                     hasNpuBackend = profile.hasNpuAccelerator,
                 )
             }
-            val plan = runCatching { route(model, profile, tryAnyway) }.getOrElse { failure ->
-                _state.update { it.copy(loading = false, error = "Couldn't read the model header: ${failure.message}") }
-                return@launch
-            }
-            val contextLength = when (plan) {
-                is EnginePlan.Unsupported -> {
-                    _state.update {
-                        it.copy(
-                            loading = false,
-                            error = plan.error.message,
-                            // A memory refusal is retryable with "Try anyway"; capability refusals are not.
-                            canTryAnyway = plan.error is RouterError.InsufficientMemory,
-                        )
-                    }
-                    return@launch
-                }
-                is EnginePlan.Text -> plan.contextLength
-                is EnginePlan.Vision -> plan.contextLength
-            }
 
-            val engine = engines.forPlan(plan)
-            // The runtime knobs are load-time settings; a requested context length never exceeds
-            // what the router already judged this device can hold (docs/04-engine-api.md §5).
-            val runtime = _state.value.runtime
-            val effectiveContext = runtime.contextLength?.coerceAtMost(contextLength) ?: contextLength
-            // If the device is hot or low on battery, hold decode threads back so it isn't pushed
-            // (`docs/08-improvement-plan.md` §4.3 C3); this never raises the user's own limit.
-            val effectiveThreads = if (pressure.throttled) {
-                minOf(runtime.nThreads ?: THROTTLED_DECODE_THREADS, THROTTLED_DECODE_THREADS)
-            } else {
-                runtime.nThreads
-            }
-            try {
-                val loaded = engine.load(
-                    plan = plan,
-                    params = LoadParams(
-                        contextLength = effectiveContext,
-                        nThreads = effectiveThreads,
-                        nGpuLayers = runtime.gpuLayerCount(profile),
-                        imageMaxTokens = _state.value.imageMaxTokens,
-                        // The KV-cache preset (§5.3 D5); F16 leaves the engine default untouched.
-                        kvTypeK = runtime.kvCache.toEngineKvType(),
-                        kvTypeV = runtime.kvCache.toEngineKvType(),
-                    ),
-                )
-                loadedModel = loaded
-                activeEngine = engine
+            // The backend owns the target's own open flow: router + load for local, provider config
+            // validation for remote (`docs/09-remote-providers.md` §2). A refusal arrives as copy for
+            // the banner, so the ViewModel stays out of the router's and the provider's details.
+            val backend = backends.forTarget(target)
+            val snapshot = _state.value
+            val result = backend.open(
+                target = target,
+                params = OpenParams(
+                    tryAnyway = tryAnyway,
+                    runtime = snapshot.runtime,
+                    imageMaxTokens = snapshot.imageMaxTokens,
+                    throttled = pressure.throttled,
+                ),
+            ) { refusal ->
                 _state.update {
-                    it.copy(
-                        loading = false,
-                        loaded = true,
-                        isVisionModel = plan is EnginePlan.Vision,
-                        isOcrModel = plan is EnginePlan.Vision && plan.projectorType == OCR_PROJECTOR,
-                        projectorLoaded = loaded.session.isProjectorLoaded,
-                        // Drives whether the Thinking toggle is offered (§5 D2).
-                        supportsThinking = loaded.session.supportsThinking,
-                        warnings = plan.warnings.map { warning -> warning.code },
-                        contextLength = effectiveContext,
-                    )
+                    it.copy(loading = false, error = refusal.message, canTryAnyway = refusal.canTryAnyway)
                 }
-            } catch (e: EngineException) {
-                _state.update { it.copy(loading = false, error = e.error.userMessage()) }
+            }
+            if (result == null) return@launch
+
+            activeBackend = backend
+            active = result
+            val capabilities = result.capabilities
+            _state.update {
+                it.copy(
+                    loading = false,
+                    loaded = true,
+                    isVisionModel = capabilities.vision,
+                    isOcrModel = capabilities.ocr,
+                    projectorLoaded = result.session.isProjectorLoaded,
+                    // Drives whether the Thinking toggle is offered (§5 D2).
+                    supportsThinking = capabilities.thinking,
+                    warnings = result.warnings,
+                    // Remote declares no window (decision: remote context is unlimited), so this is 0.
+                    contextLength = capabilities.contextLength,
+                )
             }
         }
     }
@@ -341,11 +303,10 @@ class ChatViewModel(
 
     /** Frees the vision encoder while the LM stays resident (`docs/00-architecture.md` §4). */
     fun unloadProjector() {
-        val engine = activeEngine ?: return
-        val loaded = loadedModel ?: return
+        val result = active ?: return
         viewModelScope.launch {
-            engine.unloadProjector(loaded.session)
-            _state.update { it.copy(projectorLoaded = loaded.session.isProjectorLoaded) }
+            result.engine.unloadProjector(result.session)
+            _state.update { it.copy(projectorLoaded = result.session.isProjectorLoaded) }
         }
     }
 
@@ -353,12 +314,12 @@ class ChatViewModel(
         generateJob?.cancel()
         generateJob = null
         speech.stop()
-        val engine = activeEngine
-        val loaded = loadedModel
-        loadedModel = null
-        activeEngine = null
-        if (engine != null && loaded != null) {
-            runCatching { engine.unload(loaded.session) }
+        val backend = activeBackend
+        val result = active
+        activeBackend = null
+        active = null
+        if (backend != null && result != null) {
+            runCatching { backend.close(result.session) }
         }
         _state.update {
             it.copy(
@@ -428,31 +389,41 @@ class ChatViewModel(
         _state.update { it.copy(attachments = it.attachments.filterIndexed { i, _ -> i != index }) }
 
     /**
-     * Adds a picked text file to the message being written, size-checked against the context. The
-     * file is read no further than the whole window, since anything longer can never be accepted.
+     * Adds a picked text file to the message being written. On a local target the file is
+     * size-checked against the context and read no further than the whole window, since anything
+     * longer can never be accepted. A remote target declares no window (decision: remote context is
+     * unlimited), so the file is read up to a memory guard and folded in unchecked — an over-long
+     * prompt is the provider's to report (§3.2).
      */
     fun onAttachDocument(uri: Uri) {
         viewModelScope.launch {
+            val remote = _state.value.isRemoteTarget
             val contextLength = _state.value.contextLength
-            if (contextLength <= 0) {
+            if (!remote && contextLength <= 0) {
                 _state.update { it.copy(attachAlert = "Load a model before adding a document.") }
                 return@launch
             }
+            val maxChars = if (remote) {
+                REMOTE_DOCUMENT_CHARS
+            } else {
+                DocumentPreparer.charsForTokens(contextLength)
+            }
             val name = DocumentPreparer.displayName(resolver, uri) ?: "Document"
             val read = runCatching {
-                DocumentPreparer.readText(resolver, uri, DocumentPreparer.charsForTokens(contextLength))
+                DocumentPreparer.readText(resolver, uri, maxChars)
             }.getOrElse {
                 _state.update { it.copy(attachAlert = "\"$name\" couldn't be read.") }
                 return@launch
             }
             val (text, truncated) = read
             if (truncated) {
-                _state.update {
-                    it.copy(
-                        attachAlert = "\"$name\" is larger than the model's $contextLength-token " +
-                            "context, so it can't be added. Try a smaller file.",
-                    )
+                val message = if (remote) {
+                    "\"$name\" is too large to add. Try a smaller file."
+                } else {
+                    "\"$name\" is larger than the model's $contextLength-token context, " +
+                        "so it can't be added. Try a smaller file."
                 }
+                _state.update { it.copy(attachAlert = message) }
                 return@launch
             }
             foldText(name, text)
@@ -470,8 +441,8 @@ class ChatViewModel(
             _state.update { it.copy(attachAlert = "Load the OCR model to read a PDF.") }
             return
         }
-        val loaded = loadedModel ?: return
-        val engine = activeEngine ?: return
+        val backend = activeBackend ?: return
+        val result = active ?: return
         if (_state.value.scanning || _state.value.generating) return
         viewModelScope.launch {
             val name = DocumentPreparer.displayName(resolver, uri) ?: "Document"
@@ -485,7 +456,7 @@ class ChatViewModel(
             }
             _state.update { it.copy(scanning = true, scanProgress = null) }
             val text = try {
-                scan(engine, loaded, pages)
+                scan(backend, result, pages)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Exception) {
@@ -503,11 +474,11 @@ class ChatViewModel(
     }
 
     /** Reads each rendered page in turn and joins the recovered text. */
-    private suspend fun scan(engine: InferenceEngine, loaded: LoadedModel, pages: List<ImageInput>): String {
+    private suspend fun scan(backend: ChatBackend, result: OpenResult, pages: List<ImageInput>): String {
         val builder = StringBuilder()
         pages.forEachIndexed { index, page ->
             _state.update { it.copy(scanProgress = "Scanning page ${index + 1} of ${pages.size}…") }
-            val text = OcrOutput.toPlainText(readPage(engine, loaded, page))
+            val text = OcrOutput.toPlainText(readPage(backend, result, page))
             if (text.isNotEmpty()) {
                 if (builder.isNotEmpty()) builder.append("\n\n")
                 builder.append(text)
@@ -517,11 +488,11 @@ class ChatViewModel(
     }
 
     /** One page through the OCR model; the instruction and the page image ride a single fresh turn. */
-    private suspend fun readPage(engine: InferenceEngine, loaded: LoadedModel, page: ImageInput): String {
+    private suspend fun readPage(backend: ChatBackend, result: OpenResult, page: ImageInput): String {
         val prompt = Prompt(turns = listOf(ChatTurn(MessageRole.USER, OCR_PAGE_PROMPT, listOf(page))))
         val output = StringBuilder()
         var failure: EngineError? = null
-        engine.generate(loaded.session, prompt, OCR_SAMPLING).collect { event ->
+        backend.generate(result.session, prompt, OCR_SAMPLING).collect { event ->
             when (event) {
                 is GenerateEvent.Token -> output.append(event.text)
                 is GenerateEvent.Failed -> failure = event.error
@@ -538,36 +509,41 @@ class ChatViewModel(
      * context has been used, [ONGOING_CONTEXT_FRACTION] is the cap so the reply still fits. Text
      * larger than the whole context, or over the cap, is refused with a popup rather than truncated
      * silently.
+     *
+     * A remote target declares no window (decision: remote context is unlimited), so there is no
+     * budget to charge against and the text is folded in untouched.
      */
     private fun foldText(name: String, text: String) {
         val snapshot = _state.value
-        val contextLength = snapshot.contextLength
-        if (contextLength <= 0) {
-            _state.update { it.copy(attachAlert = "Load a model before adding a document.") }
-            return
-        }
-        val fileTokens = DocumentPreparer.estimateTokens(text)
-        if (fileTokens > contextLength) {
-            _state.update {
-                it.copy(
-                    attachAlert = "\"$name\" is larger than the model's $contextLength-token " +
-                        "context, so it can't be added. Try a smaller file.",
-                )
+        if (!snapshot.isRemoteTarget) {
+            val contextLength = snapshot.contextLength
+            if (contextLength <= 0) {
+                _state.update { it.copy(attachAlert = "Load a model before adding a document.") }
+                return
             }
-            return
-        }
-        val fresh = snapshot.contextUsed == 0
-        val fraction = if (fresh) FRESH_CONTEXT_FRACTION else ONGOING_CONTEXT_FRACTION
-        val budget = (contextLength * fraction).toInt()
-        if (fileTokens > budget) {
-            val percent = (fraction * 100).toInt()
-            _state.update {
-                it.copy(
-                    attachAlert = "\"$name\" needs about $fileTokens tokens, but only $budget " +
-                        "($percent% of the context) can be used here. Try a smaller file.",
-                )
+            val fileTokens = DocumentPreparer.estimateTokens(text)
+            if (fileTokens > contextLength) {
+                _state.update {
+                    it.copy(
+                        attachAlert = "\"$name\" is larger than the model's $contextLength-token " +
+                            "context, so it can't be added. Try a smaller file.",
+                    )
+                }
+                return
             }
-            return
+            val fresh = snapshot.contextUsed == 0
+            val fraction = if (fresh) FRESH_CONTEXT_FRACTION else ONGOING_CONTEXT_FRACTION
+            val budget = (contextLength * fraction).toInt()
+            if (fileTokens > budget) {
+                val percent = (fraction * 100).toInt()
+                _state.update {
+                    it.copy(
+                        attachAlert = "\"$name\" needs about $fileTokens tokens, but only $budget " +
+                            "($percent% of the context) can be used here. Try a smaller file.",
+                    )
+                }
+                return
+            }
         }
         _state.update { state ->
             val prefix = when {
@@ -666,7 +642,7 @@ class ChatViewModel(
         }
     }
 
-    /** Reopens a saved chat: its transcript, its persona and the model it was last sent with. */
+    /** Reopens a saved chat: its transcript, its persona and the target it was last sent with. */
     fun selectConversation(id: Long) {
         viewModelScope.launch {
             stopSpeaking()
@@ -685,9 +661,9 @@ class ChatViewModel(
                     historyOpen = false,
                 )
             }
-            conversation.modelId?.let { modelId ->
-                if (_state.value.selectedModelId != modelId && _state.value.models.any { it.id == modelId }) {
-                    onModelSelected(modelId)
+            conversation.targetKey?.let { targetKey ->
+                if (_state.value.selectedTargetId != targetKey && _state.value.targets.any { it.id == targetKey }) {
+                    onTargetSelected(targetKey)
                 }
             }
         }
@@ -728,9 +704,9 @@ class ChatViewModel(
 
     fun send() {
         val snapshot = _state.value
-        val loaded = loadedModel
-        val engine = activeEngine
-        if (!snapshot.canSend || loaded == null || engine == null) return
+        val backend = activeBackend
+        val result = active
+        if (!snapshot.canSend || backend == null || result == null) return
         // A new turn supersedes whatever was being read aloud.
         stopSpeaking()
 
@@ -777,7 +753,7 @@ class ChatViewModel(
                 )
             }
 
-            stream(engine, loaded, messages, reply.id)
+            stream(backend, result, messages, reply.id)
         }
     }
 
@@ -787,9 +763,9 @@ class ChatViewModel(
      */
     fun retry(index: Int) {
         val snapshot = _state.value
-        val loaded = loadedModel
-        val engine = activeEngine
-        if (snapshot.generating || loaded == null || engine == null) return
+        val backend = activeBackend
+        val result = active
+        if (snapshot.generating || backend == null || result == null) return
         val message = snapshot.messages.getOrNull(index) ?: return
         if (message.role != MessageRole.ASSISTANT) return
         val conversationId = snapshot.conversationId ?: return
@@ -812,22 +788,23 @@ class ChatViewModel(
                 )
             }
 
-            stream(engine, loaded, messages, reply.id)
+            stream(backend, result, messages, reply.id)
         }
     }
 
     fun stop() {
         stopSpeaking()
-        loadedModel?.session?.cancel()
+        active?.session?.cancel()
     }
 
     /**
      * Streams a reply into the trailing assistant turn. [messages] already ends with that empty
-     * turn; everything before it is the conversation handed to the engine, oldest turn first.
+     * turn; everything before it is the conversation handed to the engine, oldest turn first. The
+     * backend is the one the target was opened through, so local and remote share this path.
      */
     private fun stream(
-        engine: InferenceEngine,
-        loaded: LoadedModel,
+        backend: ChatBackend,
+        result: OpenResult,
         messages: List<ChatMessage>,
         assistantId: Long,
     ) {
@@ -844,11 +821,11 @@ class ChatViewModel(
             repeatPenalty = sampler.repeatPenalty,
             // The model's own template decides what to do with this (§5 D2); a model without a
             // thinking-aware template ignores it.
-            enableThinking = if (loaded.session.supportsThinking) sampler.thinking else null,
+            enableThinking = if (result.session.supportsThinking) sampler.thinking else null,
         )
 
         generateJob = viewModelScope.launch {
-            engine.generate(loaded.session, prompt, params).collect { event ->
+            backend.generate(result.session, prompt, params).collect { event ->
                 when (event) {
                     is GenerateEvent.Started -> _state.update {
                         it.copy(phase = GenerationPhase.READING)
@@ -879,7 +856,7 @@ class ChatViewModel(
                                 generating = false,
                                 phase = GenerationPhase.IDLE,
                                 liveTokensPerSec = null,
-                                projectorLoaded = loaded.session.isProjectorLoaded,
+                                projectorLoaded = result.session.isProjectorLoaded,
                             )
                         }
                         saveAssistant(assistantId, assistantIndex)
@@ -926,37 +903,10 @@ class ChatViewModel(
         _state.value.conversationId?.let { return it }
         return history.create(
             title = titleFor(firstMessage),
-            modelId = _state.value.selectedModelId,
+            // The target key is either kind of target, so a chat can hold both local and remote turns (R11).
+            targetKey = _state.value.selectedTargetId,
             systemPrompt = _state.value.systemPrompt,
         )
-    }
-
-    // --- routing ---------------------------------------------------------------------------------
-
-    /**
-     * Builds the router's request from the stored model (`docs/02-router.md` §1). Only the quant
-     * histogram is persisted, so the header is re-parsed here for the authoritative architecture,
-     * context length and `clip.*` facts.
-     */
-    private suspend fun route(model: LocalModel, profile: DeviceProfile, tryAnyway: Boolean): EnginePlan {
-        val lmInfo = parseInfo(model.files.firstOrNull { it.role != FileRole.PROJECTOR }?.localPath)
-        val projector = model.projectorModelId?.let { repository.findById(it) }
-        val projectorInfo = projector?.files?.firstOrNull()?.localPath?.let { parseInfo(it) }
-        return ModelRouter.route(
-            RouteRequest(
-                model = model,
-                device = profile,
-                lmInfo = lmInfo,
-                projector = projector,
-                projectorInfo = projectorInfo,
-            ),
-            tryAnyway = tryAnyway,
-        )
-    }
-
-    /** The header of a stored file, or `null` if it can no longer be read. */
-    private suspend fun parseInfo(path: String?): GgufInfo? = path?.let {
-        runCatching { localFiles.inspect(Uri.parse(it)).info }.getOrNull()
     }
 }
 
@@ -1017,9 +967,9 @@ class ChatViewModelFactory(
     private val repository: LocalModelRepository,
     private val history: ChatHistoryRepository,
     private val runtime: RuntimeSettingsRepository,
-    private val localFiles: LocalFileSource,
     private val resolver: ContentResolver,
-    private val engines: EngineSet,
+    private val backends: ChatBackends,
+    private val remoteProviders: RemoteProviderRepository,
     private val appSettings: AppSettingsRepository,
     private val device: () -> DeviceProfile,
     private val thermalMonitor: ThermalMonitor,
@@ -1032,9 +982,9 @@ class ChatViewModelFactory(
             repository,
             history,
             runtime,
-            localFiles,
             resolver,
-            engines,
+            backends,
+            remoteProviders,
             appSettings,
             device,
             thermalMonitor,

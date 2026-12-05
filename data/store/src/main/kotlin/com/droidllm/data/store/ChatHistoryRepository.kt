@@ -39,12 +39,12 @@ class ChatHistoryRepository(
     // --- writes --------------------------------------------------------------------------------
 
     /** Starts a chat and returns its id; the row is only created once its first turn is sent. */
-    suspend fun create(title: String, modelId: Long?, systemPrompt: String): Long {
+    suspend fun create(title: String, targetKey: String?, systemPrompt: String): Long {
         val now = clock().toEpochMilli()
         return dao.insertConversation(
             ConversationEntity(
                 title = title,
-                modelId = modelId,
+                targetKey = targetKey,
                 systemPrompt = systemPrompt,
                 createdAt = now,
                 updatedAt = now,
@@ -77,7 +77,7 @@ class ChatHistoryRepository(
     suspend fun setSystemPrompt(id: Long, systemPrompt: String) =
         dao.setSystemPrompt(id, systemPrompt, clock().toEpochMilli())
 
-    suspend fun setModel(id: Long, modelId: Long?) = dao.setModel(id, modelId, clock().toEpochMilli())
+    suspend fun setTarget(id: Long, targetKey: String?) = dao.setTarget(id, targetKey, clock().toEpochMilli())
 
     /** Deletes the chat and, by cascade, its transcript. */
     suspend fun delete(id: Long) = dao.deleteConversation(id)

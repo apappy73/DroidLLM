@@ -27,9 +27,9 @@ interface ConversationDao {
     @Query("UPDATE conversations SET systemPrompt = :systemPrompt, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setSystemPrompt(id: Long, systemPrompt: String, updatedAt: Long)
 
-    /** Records which model a chat was last sent with. */
-    @Query("UPDATE conversations SET modelId = :modelId, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun setModel(id: Long, modelId: Long?, updatedAt: Long)
+    /** Records which target (local model or remote model) a chat was last sent with. */
+    @Query("UPDATE conversations SET targetKey = :targetKey, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setTarget(id: Long, targetKey: String?, updatedAt: Long)
 
     /** Bumps `updatedAt` so the most recent chat sorts to the top of the drawer. */
     @Query("UPDATE conversations SET updatedAt = :updatedAt WHERE id = :id")

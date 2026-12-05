@@ -58,7 +58,15 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // "Stripped down" release: R8 shrinks/obfuscates the code and resource shrinking drops
+            // unused resources; the pinned NDK already strips native debug symbols. Keep rules for
+            // the JNI bridge and kotlinx.serialization live in proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -73,6 +81,7 @@ dependencies {
     implementation(project(":feature:library"))
     implementation(project(":engine:impl"))
     implementation(project(":engine:api"))
+    implementation(project(":engine:remote"))
     implementation(project(":data:store"))
     implementation(project(":data:sources"))
     implementation(project(":core:model"))

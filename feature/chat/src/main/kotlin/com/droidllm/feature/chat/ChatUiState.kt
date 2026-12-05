@@ -1,8 +1,8 @@
 package com.droidllm.feature.chat
 
 import android.graphics.Bitmap
+import com.droidllm.core.model.ChatTarget
 import com.droidllm.core.model.Conversation
-import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.MessageRole
 import com.droidllm.core.model.RuntimeSettings
 import com.droidllm.engine.api.ImageInput
@@ -83,9 +83,13 @@ enum class GenerationPhase { IDLE, READING, GENERATING }
 
 /** Everything the chat screen renders. */
 data class ChatUiState(
-    /** Selectable models — projector rows are paired to their LM, not chatted with. */
-    val models: List<LocalModel> = emptyList(),
-    val selectedModelId: Long? = null,
+    /**
+     * Selectable chat targets — the on-device library plus every remote provider's models, in one
+     * list (`docs/09-remote-providers.md` §6). Projector rows are paired to their LM, never listed.
+     */
+    val targets: List<ChatTarget> = emptyList(),
+    /** The [ChatTarget.id] of the selected target, or `null`; the picker's selection key. */
+    val selectedTargetId: String? = null,
     val loading: Boolean = false,
     val loaded: Boolean = false,
     /** The loaded plan is a vision plan, so the vision controls are shown. */
@@ -180,7 +184,17 @@ data class ChatUiState(
      */
     val thermalNotice: String? = null,
 ) {
-    val selectedModel: LocalModel? get() = models.firstOrNull { it.id == selectedModelId }
+    val selectedTarget: ChatTarget? get() = targets.firstOrNull { it.id == selectedTargetId }
+
+    /**
+     * The row id of the loaded on-device model, or `null` when nothing is loaded or the loaded
+     * target is remote. The library screen marks its "Loaded" row from this, so a remote target
+     * simply leaves every on-device model unmarked.
+     */
+    val loadedLocalModelId: Long? get() = (selectedTarget as? ChatTarget.Local)?.model?.id?.takeIf { loaded }
+
+    /** Whether the selected target is a remote provider model, so the UI can phrase itself for the cloud. */
+    val isRemoteTarget: Boolean get() = selectedTarget?.isRemote == true
 
     val canSend: Boolean get() = loaded && !generating && !scanning && input.isNotBlank()
 

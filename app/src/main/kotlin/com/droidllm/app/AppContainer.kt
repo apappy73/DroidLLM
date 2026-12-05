@@ -21,7 +21,11 @@ import com.droidllm.data.store.StorageMaintenance
 import com.droidllm.engine.impl.AndroidModelFileLocator
 import com.droidllm.engine.impl.TextEngine
 import com.droidllm.engine.impl.VisionEngine
+import com.droidllm.engine.remote.RemoteEngine
+import com.droidllm.feature.chat.ChatBackends
 import com.droidllm.feature.chat.EngineSet
+import com.droidllm.feature.chat.LocalChatBackend
+import com.droidllm.feature.chat.RemoteChatBackend
 import com.droidllm.feature.chat.ThermalMonitor
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -95,6 +99,16 @@ class AppContainer(private val context: Context) {
             .build()
     }
 
+    /**
+     * The client the streaming chat runs on (`docs/09-remote-providers.md` §3): a Server-Sent Events
+     * reply can idle between tokens for longer than any sane request timeout, so the read timeout is
+     * disabled and only the connection timeout bounds a dead server. The one-shot model listing keeps
+     * [http]'s 60-second read timeout.
+     */
+    private val streamingHttp: OkHttpClient by lazy {
+        http.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build()
+    }
+
     val modelSources: Map<SourceType, ModelSource> by lazy {
         mapOf(
             SourceType.HUGGING_FACE to HuggingFaceSource(http, token = { hfToken }),
@@ -124,6 +138,25 @@ class AppContainer(private val context: Context) {
         // locator opens them as descriptors (docs/00-architecture.md §3).
         val locator = AndroidModelFileLocator(context.contentResolver)
         EngineSet(text = TextEngine(locator), vision = VisionEngine(locator))
+    }
+
+    /** The remote runtime (`docs/09-remote-providers.md` §5); streams over the no-timeout client. */
+    private val remoteEngine: RemoteEngine by lazy { RemoteEngine(streamingHttp) }
+
+    /**
+     * The backend seam the chat ViewModel opens targets through (`docs/09-remote-providers.md` §2):
+     * on-device work runs the router and the native engines, a provider model streams from the server.
+     */
+    val chatBackends: ChatBackends by lazy {
+        ChatBackends(
+            local = LocalChatBackend(
+                repository = repository,
+                localFiles = localFiles,
+                engines = engines,
+                device = ::device,
+            ),
+            remote = RemoteChatBackend(providers = remoteProviders, engine = remoteEngine),
+        )
     }
 
     /** Read per load so the router sees current RAM, not the value captured at startup. */

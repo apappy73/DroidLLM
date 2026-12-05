@@ -96,7 +96,7 @@ data class Capabilities(
     val vision: Boolean,           // local: plan is vision; remote: always true — images offered, no probe (R8)
     val ocr: Boolean,              // deepseekocr; always false for remote
     val thinking: Boolean,         // session.supportsThinking, or provider's thinking support
-    val contextLength: Int,        // plan context, or the remote model's declared window (64K default, R9)
+    val contextLength: Int,        // plan context; remote: 0 = no fixed window (R9 — remote context is unlimited)
 )
 ```
 
@@ -109,7 +109,7 @@ Two implementations:
   no projector), and returns a `RemoteEngine` that streams OpenAI SSE.
 
 `ChatViewModel` then reads `selectedTarget` instead of `selectedModelId`, calls
-`backend.open(...)` in `loadSelected`/`loadModel`, and `backend.generate(...)` in `stream`. Everything
+`backend.open(...)` in `loadSelected`/`loadTarget`, and `backend.generate(...)` in `stream`. Everything
 downstream of `generate` — `appendToAssistant`, `Stats`→context bar, `Finished`→save+TTS,
 `Failed`→`userMessage()` — is untouched.
 
@@ -182,6 +182,11 @@ adds cases with plain-language copy (§7), never raw JSON:
 | prompt too long (400) | `RemoteContextOverflow` | "This message is too long for the provider's context window." |
 | image sent to a non-vision model (400 / modality error) | `RemoteUnsupportedInput` | "This model can't use images. Try a vision-capable model." |
 
+A **transient status** (a 5xx, or a 408/425) is a gateway blip rather than a verdict, so before
+reporting it the engine re-sends the request **once**. The retry happens before any event is emitted, so
+it is invisible and cannot duplicate output; a 429 is deliberately not retried — a rate limit needs a
+wait, and its copy already says so.
+
 ---
 
 ## 4. Data model & persistence
@@ -204,9 +209,9 @@ remote_models(
 - The model list is a **cache** filled from `GET {baseUrl}/models` (supported by OpenAI, LiteLLM,
   Ollama, LM Studio, vLLM, OpenRouter). Fetch on provider save/refresh; fall back to a manually typed
   model id when a server does not implement `/models`.
-- `contextLength` defaults to **65536** (64K) for any model that does not declare one; it feeds the
-  inspector and the document budget (§6.1). Cloud windows are large, so the app does not artificially
-  shrink them.
+- `contextLength` in the cache stays `null`; a remote target declares **no window** (decision R9 —
+  remote context is unlimited), so the app never budgets or shrinks it and the inspector shows a plain
+  usage figure instead of a bar. Over-long prompts are the provider's to report (§3.2).
 - **Keys — migrate now (decision R7).** Provider keys **and** the existing `app_settings.hfToken`
   ([AppSettingsEntity.kt](../data/store/src/main/kotlin/com/droidllm/data/store/AppSettingsEntity.kt))
   move to Keystore-backed encrypted storage in this work, so the field is ready for any future
@@ -272,20 +277,23 @@ manifest addition (§8).
    badge convention. Selecting a remote target calls `RemoteChatBackend.open` (no progress bar, no
    memory gate — there is nothing to load).
 3. **Chatting**: identical to local — streaming, stop, reasoning collapse, edit/retry, read-aloud,
-   usage stats in the header. The context inspector uses the remote model's declared window, defaulting
-   to 64K (§6.1). Remote and local turns share the **same conversation history** (decision R11).
+   usage stats in the header. A remote target declares no context window (R9), so the inspector shows a
+   plain usage figure instead of a bar. Remote and local turns share the **same conversation history**
+   (decision R11).
 4. **Attachments**: the image affordance is offered on a remote target too (no capability gate, R8).
    Images are sent as `data:` URLs; a model without vision returns `RemoteUnsupportedInput`, shown as
    plain copy. Local image/document flows, and the local-only PDF OCR, are unchanged.
 5. **Offline / unreachable**: a failed open or first-token failure surfaces the §3.2 banner; local
    models keep working, and the app never blocks on the network for local chats.
 
-### 6.1 Document budget for remote
+### 6.1 Documents on a remote target
 
 The composer's document budget ([ChatViewModel.foldText](../feature/chat/src/main/kotlin/com/droidllm/feature/chat/ChatViewModel.kt))
-uses the fresh/ongoing fractions tuned for on-device KV memory (65% / 50%). Because the remote context
-is a generous 64K and holds no local memory, remote uses a single **75%** budget (decision R9) whenever
-the target is remote; the local fractions are untouched.
+charges a file against the context window with the fresh/ongoing fractions tuned for on-device KV
+memory (65% / 50%). A remote target declares **no window** (decision R9 — remote context is unlimited),
+so there is no budget to charge against: the file is folded in untouched, bounded only by a memory
+guard on the composer that refuses a file too large to hold rather than truncating it silently. An
+over-long prompt is the provider's to report (§3.2). The local fractions are unchanged.
 
 ---
 
@@ -333,7 +341,7 @@ the target is remote; the local fractions are untouched.
 | R6 | Provider/model catalog cached in Room from `GET /models` | Matches the store-per-source pattern; manual fallback where `/models` is absent |
 | R7 | Migrate provider keys **and** `hfToken` to Keystore-backed encrypted storage **now** | Prepares the field for any future credential without a second migration (§4, §8) |
 | R8 | Remote vision **pass-through, no detection** | Images are sent as-is; no capability flag, heuristic or probe; a non-vision model's modality error becomes plain copy (§3.2) |
-| R9 | Remote context default **64K**; document budget **75%** | Cloud windows are large and cost no local memory; a single generous budget replaces the local 65/50 fractions (§6.1) |
+| R9 | Remote context is **unlimited** — no declared window, no document budget | A cloud window costs no local memory and the provider reports its own overflow; the app neither invents a window nor shrinks it (§6.1) |
 | R10 | A **dedicated Providers destination**, not a Settings section | Cleaner, leaner than growing the Settings screen (§5, §6) |
 | R11 | Remote and local turns share **one conversation history** | The `conversation.modelId` FK becomes a target key so a chat can hold both kinds of turn (§4, §6) |
 | R12 | A **built-in preset catalog** of the well-known cloud/aggregator providers, offered as a quick-pick in the Add flow (with a Custom entry; **no** localhost presets) | The user only pastes a key; presets are static and unseeded, so the list stays clean; self-hosted servers are added as "Custom" (§4.1, §6) |
@@ -347,7 +355,7 @@ the target is remote; the local fractions are untouched.
 | R0 | **Spike**: `RemoteEngine` streaming SSE → `GenerateEvent`, exercised against a LiteLLM proxy **and** Ollama | yes | Tokens stream; cancel stops the call; usage→`Stats`; a `<think>`-emitting model renders its reasoning collapsibly; one image round-trips on a vision model |
 | R1 | Domain types + Room tables + `RemoteModelsClient` + **dedicated Providers destination** (+ **preset catalog**, R12) + **key migration (Keystore)** | no | Pick a preset (e.g. OpenAI), paste a key; `/models` lists; keys land in encrypted storage and survive restart |
 | R2 | `ChatBackend` seam; merged picker; badges; error taxonomy; stats; reasoning; **images (data: URL)**; **shared conversation history** | no | A remote chat matches a local chat's streaming/stop/edit/retry/read-aloud behaviour; an image round-trips on a vision model and returns the friendly image error on a text-only one; a chat holds both a local and a remote turn |
-| R3 | Remote context default **64K** + **75% document budget** in the composer/inspector | no | A large document fits a remote context that a local model would refuse; local fractions unchanged |
+| R3 | ~~Remote context default 64K + 75% document budget~~ **folded into R2** — a remote target declares no window (R9): documents fold in unchecked and the inspector shows usage without a bar | no | A large document folds into a remote target with no local budget; local fractions unchanged |
 | R4 (optional) | Native dialects (Anthropic/Gemini) or richer LiteLLM features (spend, fallbacks surfaced) | no | Only if a gateway does not already cover the need |
 
 **Rules of engagement.** R0 is a **Phase-0 spike** (the project's pattern,
@@ -366,7 +374,8 @@ All questions from the first review are settled and folded into the decisions lo
   alike, to prepare for future credentials (R7).
 - **Vision** → **no capability detection/probe**. Images are sent pass-through; a model that cannot use
   them returns an error surfaced as plain copy (R8).
-- **Context** → default **64K**; document budget **75%** (R9). No artificial shrinkage of cloud windows.
+- **Context** → remote declares **no window** (unlimited); a document folds in unchecked and the
+  inspector shows usage without a bar (R9). No artificial window is invented.
 - **Placement** → a **dedicated Providers destination**, not a Settings section (R10).
 - **History** → remote and local turns share the **same conversation history**; the conversation's
   model reference becomes a target key (R11).

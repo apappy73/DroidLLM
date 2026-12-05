@@ -160,7 +160,7 @@ class RemoteEngineTest {
             Triple(401, "unauthorized", EngineError.RemoteAuthFailed),
             Triple(403, "forbidden", EngineError.RemoteAuthFailed),
             Triple(429, "slow down", EngineError.RemoteRateLimited),
-            Triple(500, "server exploded", EngineError.RemoteBadResponse),
+            Triple(404, "no such model", EngineError.RemoteBadResponse),
             Triple(400, "this model does not support image_url content", EngineError.RemoteUnsupportedInput),
             Triple(400, "maximum context length is 8192 tokens", EngineError.RemoteContextOverflow),
             Triple(400, "bad request", EngineError.RemoteBadResponse),
@@ -175,6 +175,31 @@ class RemoteEngineTest {
                 failure,
             )
         }
+    }
+
+    @Test
+    fun `retries a transient server error once before streaming`() {
+        // A gateway 5xx blip: the first request fails, the retry is what the user never sees.
+        server.enqueue(MockResponse().setResponseCode(503).setBody("temporarily unavailable"))
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(sse("""{"choices":[{"delta":{"content":"recovered"}}]}""")),
+        )
+
+        val tokens = collect(openSession()).filterIsInstance<GenerateEvent.Token>()
+
+        assertEquals(listOf("recovered"), tokens.map { it.text })
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `reports a transient server error that persists without a second retry`() {
+        server.enqueue(MockResponse().setResponseCode(500).setBody("server exploded"))
+        server.enqueue(MockResponse().setResponseCode(500).setBody("server exploded"))
+
+        assertEquals(GenerateEvent.Failed(EngineError.RemoteBadResponse), collect(openSession()).single())
+        assertEquals(2, server.requestCount)
     }
 
     @Test

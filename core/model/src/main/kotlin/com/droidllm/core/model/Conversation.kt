@@ -12,8 +12,12 @@ data class Conversation(
     /** Primary key; `0` means "not yet persisted". */
     val id: Long = 0L,
     val title: String,
-    /** The model the conversation was last sent with, or `null` when none is picked yet. */
-    val modelId: Long? = null,
+    /**
+     * The chat target ([ChatTarget.id]) this conversation was last sent with, or `null` when none is
+     * picked yet. It is a local or remote **key**, so a reopened chat can restore the same model
+     * (`docs/09-remote-providers.md` §6, decision R11).
+     */
+    val targetKey: String? = null,
     /** Persona / system instruction for this conversation (blank means none). */
     val systemPrompt: String = "",
     val createdAt: Instant? = null,

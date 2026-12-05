@@ -273,7 +273,10 @@ Every native item assumes the pinned PrismML build
   `app_settings.readAloud` preference (`MIGRATION_7_8`, nullable so an existing row reads back as
   *off*), exposed as a Settings switch, and a per-message Speak/Stop action; a lean `SpeechController`
   streams a reply sentence-by-sentence through `TextToSpeech` and is built lazily, so nothing is
-  allocated until a reply is actually spoken.
+  allocated until a reply is actually spoken. Each reply's language is detected (non-Latin scripts by
+  Unicode range, Latin languages by a compact common-word score, restricted to the languages that
+  have an installed on-device voice) so an English answer is not read with the device's accent; the
+  device locale is the fallback when the language is ambiguous or its voice is not installed.
 
 ### 4.2 C2. Model move / export (unload when needed)
 

@@ -14,7 +14,7 @@ import java.time.Instant
 fun ConversationEntity.toDomain(): Conversation = Conversation(
     id = id,
     title = title,
-    modelId = modelId,
+    targetKey = targetKey,
     systemPrompt = systemPrompt,
     createdAt = Instant.ofEpochMilli(createdAt),
     updatedAt = Instant.ofEpochMilli(updatedAt),
