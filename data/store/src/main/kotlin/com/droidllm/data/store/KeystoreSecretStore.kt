@@ -3,7 +3,7 @@ package com.droidllm.data.store
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
+import android.util.Log
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -50,8 +50,9 @@ class KeystoreSecretStore(
             val message = bytes.copyOfRange(HEADER, bytes.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(TAG_BITS, iv))
-            decode(String(cipher.doFinal(message), Charsets.UTF_8))
-        } catch (_: Exception) {
+            SecretCodec.decode(String(cipher.doFinal(message), Charsets.UTF_8))
+        } catch (e: Exception) {
+            Log.w(TAG, "secrets.bin present but could not be decrypted; reading as empty", e)
             mutableMapOf()
         }
     }
@@ -59,7 +60,7 @@ class KeystoreSecretStore(
     private fun persist(map: Map<String, String>) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-        val body = cipher.doFinal(encode(map).toByteArray(Charsets.UTF_8))
+        val body = cipher.doFinal(SecretCodec.encode(map).toByteArray(Charsets.UTF_8))
         file.parentFile?.mkdirs()
         file.writeBytes(byteArrayOf(VERSION) + cipher.iv + body)
     }
@@ -67,6 +68,9 @@ class KeystoreSecretStore(
     private fun secretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(PROVIDER).apply { load(null) }
         (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        if (file.exists()) {
+            Log.w(TAG, "Keystore alias '$ALIAS' missing but secrets.bin exists; generating a new key")
+        }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
         generator.init(
             KeyGenParameterSpec.Builder(
@@ -81,26 +85,8 @@ class KeystoreSecretStore(
         return generator.generateKey()
     }
 
-    /** `key=value` per line, each side Base64-encoded so a value may hold any character. */
-    private fun encode(map: Map<String, String>): String =
-        map.entries.joinToString("\n") { (key, value) -> base64(key) + "=" + base64(value) }
-
-    private fun decode(text: String): MutableMap<String, String> {
-        val map = mutableMapOf<String, String>()
-        text.split('\n').forEach { line ->
-            val at = line.indexOf('=')
-            if (at > 0) map[unbase64(line.substring(0, at))] = unbase64(line.substring(at + 1))
-        }
-        return map
-    }
-
-    private fun base64(value: String): String =
-        Base64.encodeToString(value.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-
-    private fun unbase64(value: String): String =
-        String(Base64.decode(value, Base64.NO_WRAP), Charsets.UTF_8)
-
     private companion object {
+        const val TAG = "KeystoreSecretStore"
         const val PROVIDER = "AndroidKeyStore"
         const val ALIAS = "droidllm_secrets"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

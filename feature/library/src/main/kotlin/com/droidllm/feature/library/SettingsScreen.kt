@@ -40,22 +40,19 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
- * Settings (`docs/06-ux-flows.md` §1). Today it holds the Hugging Face token: gated repositories
- * answer 401/403 without one, so this is where the user unblocks them.
+ * General settings (`docs/06-ux-flows.md` §1): the Hugging Face access token for gated downloads,
+ * the Wi-Fi-only download gate, and read-aloud. About and remote providers are reached directly from
+ * the chat drawer, not from here.
  */
 @Composable
 fun SettingsRoute(
     viewModel: LibraryViewModel,
     onBack: () -> Unit,
-    onOpenAbout: () -> Unit,
-    onOpenProviders: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     SettingsScreen(
         state = state,
         onBack = onBack,
-        onOpenAbout = onOpenAbout,
-        onOpenProviders = onOpenProviders,
         onSaveToken = viewModel::saveHfToken,
         onWifiOnlyChange = viewModel::setWifiOnly,
         onReadAloudChange = viewModel::setReadAloud,
@@ -67,9 +64,6 @@ fun SettingsRoute(
 fun SettingsScreen(
     state: LibraryUiState,
     onBack: () -> Unit,
-    onOpenAbout: () -> Unit,
-    /** Opens the dedicated Providers destination (`docs/09-remote-providers.md` §5, R10). */
-    onOpenProviders: () -> Unit,
     onSaveToken: (String?) -> Unit,
     /** Turns the Wi-Fi-only download gate on or off (`docs/08-improvement-plan.md` §3.3 B9). */
     onWifiOnlyChange: (Boolean) -> Unit,
@@ -236,66 +230,6 @@ fun SettingsScreen(
                         colors = SwitchDefaults.colors(checkedTrackColor = AccentMint),
                     )
                 }
-            }
-
-            SectionLabel("Remote models", null)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(PanelBackground)
-                    .border(1.dp, PanelStroke, RoundedCornerShape(17.dp))
-                    .clickable(onClick = onOpenProviders)
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        "Remote providers",
-                        color = PrimaryText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "Chat with cloud models. Add a service and paste its API key.",
-                        color = MutedText,
-                        fontSize = 11.sp,
-                    )
-                }
-                Text("›", color = MutedText, fontSize = 20.sp)
-            }
-
-            SectionLabel("About", null)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(PanelBackground)
-                    .border(1.dp, PanelStroke, RoundedCornerShape(17.dp))
-                    .clickable(onClick = onOpenAbout)
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        "About DroidLLM",
-                        color = PrimaryText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "Version, device and libraries",
-                        color = MutedText,
-                        fontSize = 11.sp,
-                    )
-                }
-                Text("›", color = MutedText, fontSize = 20.sp)
             }
         }
     }

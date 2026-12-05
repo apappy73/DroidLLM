@@ -136,6 +136,7 @@ private fun DroidLlmNav(container: AppContainer) {
                 onOpenRuntime = { navController.navigate(Destination.RUNTIME) },
                 onOpenContext = { navController.navigate(Destination.CONTEXT) },
                 onOpenRepository = { navController.navigate(Destination.REPOSITORY) },
+                onOpenProviders = { navController.navigate(Destination.PROVIDERS) },
                 onOpenSettings = { navController.navigate(Destination.SETTINGS) },
                 onOpenAbout = { navController.navigate(Destination.ABOUT) },
             )
@@ -174,8 +175,6 @@ private fun DroidLlmNav(container: AppContainer) {
             SettingsRoute(
                 viewModel = library,
                 onBack = { navController.popBackStack() },
-                onOpenAbout = { navController.navigate(Destination.ABOUT) },
-                onOpenProviders = { navController.navigate(Destination.PROVIDERS) },
             )
         }
         composable(Destination.PROVIDERS) {

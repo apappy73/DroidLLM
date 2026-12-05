@@ -139,6 +139,7 @@ fun ChatRoute(
     onOpenRuntime: () -> Unit,
     onOpenContext: () -> Unit,
     onOpenRepository: () -> Unit,
+    onOpenProviders: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
@@ -148,6 +149,7 @@ fun ChatRoute(
         state = state,
         onModelSelected = viewModel::onModelSelected,
         onOpenRepository = onOpenRepository,
+        onOpenProviders = onOpenProviders,
         onOpenSettings = onOpenSettings,
         onOpenAbout = onOpenAbout,
         onUnload = viewModel::unload,
@@ -189,6 +191,7 @@ fun ChatScreen(
     state: ChatUiState,
     onModelSelected: (Long) -> Unit,
     onOpenRepository: () -> Unit,
+    onOpenProviders: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onUnload: () -> Unit,
@@ -291,6 +294,10 @@ fun ChatScreen(
                 onRenameConversation = onRenameConversation,
                 onDeleteConversation = onDeleteConversation,
                 onOpenRepository = onOpenRepository,
+                onOpenProviders = {
+                    onHistoryOpenChange(false)
+                    onOpenProviders()
+                },
                 onOpenSettings = {
                     onHistoryOpenChange(false)
                     onOpenSettings()
@@ -601,6 +608,7 @@ private fun HistoryDrawer(
     onRenameConversation: (Long, String) -> Unit,
     onDeleteConversation: (Long) -> Unit,
     onOpenRepository: () -> Unit,
+    onOpenProviders: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenRuntime: () -> Unit,
@@ -720,8 +728,11 @@ private fun HistoryDrawer(
                     }
                 }
                 item {
-                    DrawerSectionLabel("Options")
+                    DrawerSectionLabel("Models")
                     DrawerAction("Model repository", "Search or import models", onOpenRepository)
+                    DrawerAction("Remote providers", "Chat with cloud models", onOpenProviders)
+
+                    DrawerSectionLabel("Options")
                     DrawerAction(
                         "Response style",
                         state.persona?.name ?: "Choose how replies should sound",
@@ -754,9 +765,12 @@ private fun HistoryDrawer(
                         "See space used by this chat",
                         onOpenContext,
                     )
+                    if (state.loaded) DrawerAction("Unload model", null, onUnload)
+
+                    DrawerSectionLabel("App")
                     DrawerAction(
                         "Settings",
-                        "Hugging Face access token",
+                        "Downloads, read-aloud and access token",
                         onOpenSettings,
                     )
                     DrawerAction(
@@ -764,7 +778,6 @@ private fun HistoryDrawer(
                         "Version, device and libraries",
                         onOpenAbout,
                     )
-                    if (state.loaded) DrawerAction("Unload model", null, onUnload)
                     Spacer(modifier = Modifier.height(12.dp))
                 }
             }

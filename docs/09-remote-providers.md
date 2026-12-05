@@ -176,7 +176,7 @@ adds cases with plain-language copy (§7), never raw JSON:
 | Condition | New `EngineError` | User copy |
 |---|---|---|
 | DNS/TLS/timeout | `RemoteUnreachable` | "Couldn't reach the provider. Check your connection and the server address." |
-| 401 / 403 | `RemoteAuthFailed` | "The provider rejected the key. Check it in Settings." |
+| 401 / 403 | `RemoteAuthFailed` | "The provider rejected the key. Check it and try again." |
 | 429 | `RemoteRateLimited` | "The provider is rate-limiting. Wait a moment and try again." |
 | 5xx / malformed body | `RemoteBadResponse` | "The provider returned an unexpected response." |
 | prompt too long (400) | `RemoteContextOverflow` | "This message is too long for the provider's context window." |
@@ -253,7 +253,7 @@ repositories in [AppContainer.kt](../app/src/main/kotlin/com/droidllm/app/AppCon
 | `:engine:remote` | **new** — `RemoteEngine : InferenceEngine` streaming OpenAI SSE → `GenerateEvent`; depends on `:engine:api`, `:core:model`, OkHttp. |
 | `:feature:chat` | **+** `ChatBackend` / `LocalChatBackend` / `RemoteChatBackend`; `ChatViewModel` depends on the backend seam and a merged `ChatTarget` list. |
 | `:feature:library` | **+** a dedicated **Providers** destination (its own route/screen — not a section inside [SettingsScreen.kt](../feature/library/src/main/kotlin/com/droidllm/feature/library/SettingsScreen.kt)): list/add/edit/remove providers, the Add flow's **preset quick-pick + Custom** (R12), test connection, refresh models. |
-| `:app` | Wire the new repository, client, and engines in `AppContainer`; add the `PROVIDERS` nav destination (reached from Settings) in [MainActivity.kt](../app/src/main/kotlin/com/droidllm/app/MainActivity.kt); pass them to `rememberChatViewModel`. |
+| `:app` | Wire the new repository, client, and engines in `AppContainer`; add the `PROVIDERS` nav destination (reached from the chat drawer, alongside **Model repository**) in [MainActivity.kt](../app/src/main/kotlin/com/droidllm/app/MainActivity.kt); pass them to `rememberChatViewModel`. |
 
 `INTERNET` is already required (HF/ModelScope downloads); a **network security config** is the only
 manifest addition (§8).

@@ -24,6 +24,7 @@ include(":data:store")
 include(":data:sources")
 include(":engine:api")
 include(":engine:impl")
+include(":engine:remote")
 
 include(":feature:chat")
 include(":feature:library")

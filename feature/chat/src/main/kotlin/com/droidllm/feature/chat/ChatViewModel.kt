@@ -989,6 +989,16 @@ internal fun EngineError.userMessage(): String = when (this) {
     EngineError.ContextOverflow -> "The prompt and images are too long for this model's context window."
     EngineError.UnsupportedQuantization -> "This model uses a quantization this build can't decode."
     is EngineError.Unknown -> "Something went wrong: $message"
+    // Remote providers (`docs/09-remote-providers.md` §3.2) — plain copy, never a status or body.
+    EngineError.RemoteUnreachable ->
+        "Couldn't reach the provider. Check your connection and the server address."
+    EngineError.RemoteAuthFailed -> "The provider rejected the key. Check it and try again."
+    EngineError.RemoteRateLimited -> "The provider is rate-limiting. Wait a moment and try again."
+    EngineError.RemoteBadResponse -> "The provider returned an unexpected response."
+    EngineError.RemoteContextOverflow ->
+        "This message is too long for the provider's context window."
+    EngineError.RemoteUnsupportedInput ->
+        "This model can't use images. Try a vision-capable model."
 }
 
 /**
