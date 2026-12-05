@@ -44,12 +44,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * answer 401/403 without one, so this is where the user unblocks them.
  */
 @Composable
-fun SettingsRoute(viewModel: LibraryViewModel, onBack: () -> Unit, onOpenAbout: () -> Unit) {
+fun SettingsRoute(
+    viewModel: LibraryViewModel,
+    onBack: () -> Unit,
+    onOpenAbout: () -> Unit,
+    onOpenProviders: () -> Unit,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     SettingsScreen(
         state = state,
         onBack = onBack,
         onOpenAbout = onOpenAbout,
+        onOpenProviders = onOpenProviders,
         onSaveToken = viewModel::saveHfToken,
         onWifiOnlyChange = viewModel::setWifiOnly,
         onReadAloudChange = viewModel::setReadAloud,
@@ -62,6 +68,8 @@ fun SettingsScreen(
     state: LibraryUiState,
     onBack: () -> Unit,
     onOpenAbout: () -> Unit,
+    /** Opens the dedicated Providers destination (`docs/09-remote-providers.md` §5, R10). */
+    onOpenProviders: () -> Unit,
     onSaveToken: (String?) -> Unit,
     /** Turns the Wi-Fi-only download gate on or off (`docs/08-improvement-plan.md` §3.3 B9). */
     onWifiOnlyChange: (Boolean) -> Unit,
@@ -228,6 +236,36 @@ fun SettingsScreen(
                         colors = SwitchDefaults.colors(checkedTrackColor = AccentMint),
                     )
                 }
+            }
+
+            SectionLabel("Remote models", null)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(PanelBackground)
+                    .border(1.dp, PanelStroke, RoundedCornerShape(17.dp))
+                    .clickable(onClick = onOpenProviders)
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        "Remote providers",
+                        color = PrimaryText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "Chat with cloud models. Add a service and paste its API key.",
+                        color = MutedText,
+                        fontSize = 11.sp,
+                    )
+                }
+                Text("›", color = MutedText, fontSize = 20.sp)
             }
 
             SectionLabel("About", null)

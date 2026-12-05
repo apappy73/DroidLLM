@@ -8,11 +8,15 @@ import com.droidllm.data.sources.HuggingFaceSource
 import com.droidllm.data.sources.LocalFileSource
 import com.droidllm.data.sources.ModelScopeSource
 import com.droidllm.data.sources.ModelSource
+import com.droidllm.data.sources.RemoteModelsClient
 import com.droidllm.data.store.AppSettingsRepository
 import com.droidllm.data.store.ChatHistoryRepository
 import com.droidllm.data.store.DroidLlmDatabase
+import com.droidllm.data.store.KeystoreSecretStore
 import com.droidllm.data.store.LocalModelRepository
+import com.droidllm.data.store.RemoteProviderRepository
 import com.droidllm.data.store.RuntimeSettingsRepository
+import com.droidllm.data.store.SecretStore
 import com.droidllm.data.store.StorageMaintenance
 import com.droidllm.engine.impl.AndroidModelFileLocator
 import com.droidllm.engine.impl.TextEngine
@@ -45,7 +49,18 @@ class AppContainer(private val context: Context) {
 
     val runtimeSettings: RuntimeSettingsRepository by lazy { RuntimeSettingsRepository(database) }
 
-    val appSettings: AppSettingsRepository by lazy { AppSettingsRepository(database) }
+    /**
+     * Encrypted credential storage (`docs/09-remote-providers.md` §4, decision R7). One AES-GCM key
+     * in the Keystore encrypts a private blob holding the Hugging Face token and every provider key.
+     */
+    val secrets: SecretStore by lazy { KeystoreSecretStore(context) }
+
+    val appSettings: AppSettingsRepository by lazy { AppSettingsRepository(database, secrets) }
+
+    /** Remote providers, their cached model lists and their keys (`docs/09-remote-providers.md` §4). */
+    val remoteProviders: RemoteProviderRepository by lazy {
+        RemoteProviderRepository(database, secrets)
+    }
 
     val storageMaintenance: StorageMaintenance by lazy { StorageMaintenance.create(database) }
 
@@ -63,6 +78,9 @@ class AppContainer(private val context: Context) {
     private var hfToken: String? = null
 
     init {
+        // Move a pre-Keystore Hugging Face token out of `app_settings` before the mirror below reads
+        // it, so an upgrade keeps the user's existing token (`docs/09-remote-providers.md` §4, R7).
+        scope.launch { appSettings.migrateLegacyToken() }
         scope.launch {
             appSettings.observe().collect { settings ->
                 hfToken = settings.hfToken?.takeIf(String::isNotBlank)
@@ -85,6 +103,9 @@ class AppContainer(private val context: Context) {
     }
 
     val downloader: FileDownloader by lazy { FileDownloader(http, repository) }
+
+    /** Lists a remote provider's models (`docs/09-remote-providers.md` §4) over the shared client. */
+    val remoteModels: RemoteModelsClient by lazy { RemoteModelsClient(http) }
 
     val localFiles: LocalFileSource by lazy {
         // An imported projector is copied into app-private storage, because `mtmd` opens the mmproj

@@ -33,9 +33,11 @@ import com.droidllm.feature.chat.rememberChatViewModel
 import com.droidllm.feature.library.AboutRoute
 import com.droidllm.feature.library.LicensesRoute
 import com.droidllm.feature.library.ModelRepositoryRoute
+import com.droidllm.feature.library.ProvidersRoute
 import com.droidllm.feature.library.SettingsRoute
 import com.droidllm.feature.library.StorageManagerRoute
 import com.droidllm.feature.library.rememberLibraryViewModel
+import com.droidllm.feature.library.rememberProvidersViewModel
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -122,6 +124,11 @@ private fun DroidLlmNav(container: AppContainer) {
         storageMaintenance = container.storageMaintenance,
         device = container::device,
     )
+    // The dedicated Providers destination keeps its own state (`docs/09-remote-providers.md` §5, R10).
+    val providers = rememberProvidersViewModel(
+        repository = container.remoteProviders,
+        models = container.remoteModels,
+    )
     NavHost(navController = navController, startDestination = Destination.CHAT) {
         composable(Destination.CHAT) {
             ChatRoute(
@@ -168,7 +175,11 @@ private fun DroidLlmNav(container: AppContainer) {
                 viewModel = library,
                 onBack = { navController.popBackStack() },
                 onOpenAbout = { navController.navigate(Destination.ABOUT) },
+                onOpenProviders = { navController.navigate(Destination.PROVIDERS) },
             )
+        }
+        composable(Destination.PROVIDERS) {
+            ProvidersRoute(viewModel = providers, onBack = { navController.popBackStack() })
         }
         composable(Destination.ABOUT) {
             AboutRoute(
@@ -189,6 +200,7 @@ private object Destination {
     const val REPOSITORY = "repository"
     const val STORAGE = "storage"
     const val SETTINGS = "settings"
+    const val PROVIDERS = "providers"
     const val ABOUT = "about"
     const val LICENSES = "licenses"
 }

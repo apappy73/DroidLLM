@@ -23,8 +23,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ConversationMessageEntity::class,
         RuntimeSettingsEntity::class,
         AppSettingsEntity::class,
+        RemoteProviderEntity::class,
+        RemoteProviderModelEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = false,
 )
 abstract class DroidLlmDatabase : RoomDatabase() {
@@ -40,6 +42,10 @@ abstract class DroidLlmDatabase : RoomDatabase() {
     abstract fun runtimeSettingsDao(): RuntimeSettingsDao
 
     abstract fun appSettingsDao(): AppSettingsDao
+
+    abstract fun remoteProviderDao(): RemoteProviderDao
+
+    abstract fun remoteProviderModelDao(): RemoteProviderModelDao
 
     companion object {
         const val NAME = "droidllm.db"
@@ -164,6 +170,34 @@ abstract class DroidLlmDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the remote-provider tables (`docs/09-remote-providers.md` §4). Both tables are new
+         * and empty, so the migration only creates the schema — the existing library and settings
+         * rows are left untouched. The API key is not stored here; it lives in [SecretStore].
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `remote_providers` (`id` INTEGER PRIMARY KEY " +
+                        "AUTOINCREMENT NOT NULL, `displayName` TEXT NOT NULL, `baseUrl` TEXT NOT " +
+                        "NULL, `kind` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `remote_models` (`providerId` INTEGER NOT NULL, " +
+                        "`modelId` TEXT NOT NULL, `displayName` TEXT NOT NULL, " +
+                        "`supportsThinking` INTEGER NOT NULL, `contextLength` INTEGER, " +
+                        "`lastSeenAt` INTEGER NOT NULL, PRIMARY KEY(`providerId`, `modelId`), " +
+                        "FOREIGN KEY(`providerId`) REFERENCES `remote_providers`(`id`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE )",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_remote_models_providerId` " +
+                        "ON `remote_models` (`providerId`)",
+                )
+            }
+        }
+
         fun create(context: Context): DroidLlmDatabase =
             Room.databaseBuilder(context.applicationContext, DroidLlmDatabase::class.java, NAME)
                 .addMigrations(
@@ -176,6 +210,7 @@ abstract class DroidLlmDatabase : RoomDatabase() {
                     MIGRATION_7_8,
                     MIGRATION_8_9,
                     MIGRATION_9_10,
+                    MIGRATION_10_11,
                 )
                 .build()
     }

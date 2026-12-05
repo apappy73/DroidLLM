@@ -1,5 +1,8 @@
 package com.droidllm.feature.chat
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Process
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.droidllm.core.model.AccelerationMode
@@ -297,6 +301,9 @@ fun RuntimeSettingsScreen(
 fun ContextInspectorScreen(state: ChatUiState, onBack: () -> Unit) {
     val max = state.contextLength
     val used = state.contextUsed.coerceAtMost(max)
+    val context = LocalContext.current
+    // A snapshot taken when the screen opens, not a live meter, so it cannot jitter while read.
+    val memory = remember { readMemorySnapshot(context) }
 
     Scaffold(
         topBar = {
@@ -354,12 +361,18 @@ fun ContextInspectorScreen(state: ChatUiState, onBack: () -> Unit) {
                     StatRow("Used (prompt + reply)", used.toString())
                     StatRow("Reply tokens", state.lastGeneratedTokens.toString())
                     StatRow("Speed", state.tokensPerSec?.let { "%.1f tok/s".format(it) } ?: "—")
+                    StatRow("Memory in use", "${formatBytes(memory.usedBytes)} of ${formatBytes(memory.totalBytes)}")
                 }
             }
 
             Text(
                 text = "Figures are from the last completed run; the total is the whole conversation " +
                     "resent each turn.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                text = "Memory is this app's own footprint (loaded model included), sampled when you " +
+                    "opened this screen.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -372,6 +385,31 @@ private fun StatRow(label: String, value: String) {
         Text(label, modifier = Modifier.width(200.dp), style = MaterialTheme.typography.bodyMedium)
         Text(value, style = MaterialTheme.typography.bodyMedium)
     }
+}
+
+/** A one-off read of this app's memory footprint and the device's total RAM, both in bytes. */
+private data class MemorySnapshot(val usedBytes: Long, val totalBytes: Long)
+
+/**
+ * Reads the process's proportional set size — which includes the native model weights and KV cache,
+ * not just the ART heap — and the device's total RAM. Called once per screen entry so the figure is
+ * a snapshot; a `0` used size is shown as "—" rather than a misleading zero.
+ */
+private fun readMemorySnapshot(context: Context): MemorySnapshot {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        ?: return MemorySnapshot(0L, 0L)
+    val device = ActivityManager.MemoryInfo().also(am::getMemoryInfo)
+    val usedKb = runCatching {
+        am.getProcessMemoryInfo(intArrayOf(Process.myPid())).firstOrNull()?.totalPss
+    }.getOrNull() ?: 0
+    return MemorySnapshot(usedKb.toLong() * 1024L, device.totalMem)
+}
+
+/** Human-readable bytes, e.g. "1.4 GB" or "820 MB"; "—" when the figure is unavailable. */
+private fun formatBytes(bytes: Long): String = when {
+    bytes <= 0L -> "—"
+    bytes >= 1024L * 1024 * 1024 -> "%.1f GB".format(bytes / (1024.0 * 1024 * 1024))
+    else -> "%.0f MB".format(bytes / (1024.0 * 1024))
 }
 
 /** One choice of the acceleration selector; [enabled] greys out a backend the device lacks. */

@@ -23,6 +23,7 @@ import org.robolectric.annotation.Config
 class AppSettingsRepositoryTest {
 
     private lateinit var db: DroidLlmDatabase
+    private lateinit var secrets: SecretStore
     private lateinit var repository: AppSettingsRepository
 
     @Before
@@ -31,7 +32,8 @@ class AppSettingsRepositoryTest {
             ApplicationProvider.getApplicationContext<Context>(),
             DroidLlmDatabase::class.java,
         ).allowMainThreadQueries().build()
-        repository = AppSettingsRepository(db)
+        secrets = FakeSecretStore()
+        repository = AppSettingsRepository(db, secrets)
     }
 
     @After
@@ -106,5 +108,39 @@ class AppSettingsRepositoryTest {
 
         assertEquals("hf_x", settings.hfToken)
         assertTrue(settings.wifiOnly)
+    }
+
+    @Test
+    fun `the token never lands in the settings row`() = runTest {
+        repository.save(AppSettings(hfToken = "hf_read_token"))
+
+        // The secret is in the encrypted store; Room's legacy column is left blank (R7).
+        assertEquals("hf_read_token", secrets.get(SecretStore.HF_TOKEN))
+        db.query("SELECT hfToken FROM app_settings", null).use { cursor ->
+            cursor.moveToFirst()
+            assertTrue(cursor.isNull(0))
+        }
+    }
+
+    @Test
+    fun `migrateLegacyToken moves a pre-Keystore token into the encrypted store`() = runTest {
+        // Simulate a row written before R7: the plaintext token sits in the app_settings column.
+        db.appSettingsDao().upsert(
+            AppSettingsEntity(
+                hfToken = "hf_legacy",
+                wifiOnly = null,
+                readAloud = null,
+                licenseAccepted = null,
+            ),
+        )
+
+        repository.migrateLegacyToken()
+
+        assertEquals("hf_legacy", secrets.get(SecretStore.HF_TOKEN))
+        assertEquals("hf_legacy", repository.observe().first().hfToken)
+        db.query("SELECT hfToken FROM app_settings", null).use { cursor ->
+            cursor.moveToFirst()
+            assertTrue(cursor.isNull(0))
+        }
     }
 }

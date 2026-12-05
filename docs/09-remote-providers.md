@@ -1,6 +1,6 @@
 # 09 — Remote Providers (External Models)
 
-**Status:** draft — review questions resolved (R1–R11) · **Related:** [00-architecture.md](./00-architecture.md) (layers, DI),
+**Status:** draft — review questions resolved (R1–R12) · **Related:** [00-architecture.md](./00-architecture.md) (layers, DI),
 [04-engine-api.md](./04-engine-api.md) (the engine contract this reuses), [03-sources-and-store.md](./03-sources-and-store.md)
 (Room + sources), [06-ux-flows.md](./06-ux-flows.md) (chat, settings, repository) ·
 **Part of:** [PRJ-DEFINITION.md](./PRJ-DEFINITION.md)
@@ -37,10 +37,11 @@ feature*, not two.
 
 ## 1. Goal & non-goals
 
-**Goal.** Let a user add one or more **providers** (base URL + key), list their **models**, pick one in the
-chat picker next to the local models, and chat with it with full parity for streaming, stop, reasoning,
-images, usage stats, and error copy. Images are sent **pass-through with no capability detection**: the
-app never checks whether the model accepts images (R8).
+**Goal.** Let a user add one or more **providers** — picked from a **built-in preset catalog** of known
+services (R12) or entered manually — then list their **models**, pick one in the chat picker next to the
+local models, and chat with it with full parity for streaming, stop, reasoning, images, usage stats, and
+error copy. Images are sent **pass-through with no capability detection**: the app never checks whether
+the model accepts images (R8).
 
 **Non-goals (v1 of this feature).**
 
@@ -212,6 +213,30 @@ remote_models(
   credential (more keys, service accounts, OAuth tokens) without a second migration. Room keeps a
   reference, never the secret.
 
+### 4.1 Built-in provider presets (decision R12)
+
+The Add-provider flow offers a **static, in-code catalog** of the well-known OpenAI-compatible services,
+so the user only pastes a key. Tapping a preset prefills the display name and `base_url`; nothing is
+persisted until the user saves, so the provider list never carries rows for services they do not use.
+Every preset is `kind = OPENAI_COMPATIBLE`.
+
+| Preset | Base URL | Notes |
+|---|---|---|
+| OpenAI | `https://api.openai.com/v1` | the baseline standard |
+| Groq | `https://api.groq.com/openai/v1` | very fast open-weight inference |
+| Mistral AI | `https://api.mistral.ai/v1` | Mistral / Pixtral |
+| Together AI | `https://api.together.xyz/v1` | large open-model catalog |
+| Fireworks AI | `https://api.fireworks.ai/inference/v1` | high-performance open models |
+| xAI (Grok) | `https://api.x.ai/v1` | Grok models |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | Google's OpenAI-compatibility layer |
+| OpenRouter | `https://openrouter.ai/api/v1` | aggregator / router |
+| DeepInfra | `https://api.deepinfra.com/v1/openai` | aggregator |
+
+Presets are **cloud/aggregator only**: no localhost server (Ollama, LM Studio, vLLM) is seeded or
+offered — a self-hosted box is added through the always-present **Custom** entry instead. The catalog
+lives in `:core:model` as pure data (§5) and is filtered out of the picker once a matching provider is
+saved, so a preset is not offered twice.
+
 The catalog is read through a small `RemoteProviderRepository` that mirrors `AppSettingsRepository`
 (observe → `Flow`, save → upsert), and is injected into the chat ViewModel alongside the existing
 repositories in [AppContainer.kt](../app/src/main/kotlin/com/droidllm/app/AppContainer.kt).
@@ -222,12 +247,12 @@ repositories in [AppContainer.kt](../app/src/main/kotlin/com/droidllm/app/AppCon
 
 | Module | Change |
 |---|---|
-| `:core:model` | **+** `ChatTarget`, `RemoteProvider`, `RemoteModel`, `Capabilities` (pure data). |
+| `:core:model` | **+** `ChatTarget`, `RemoteProvider`, `RemoteModel`, `Capabilities`, and the **`KnownProvider` preset catalog** (name + base URL, no secrets; R12). |
 | `:data:store` | **+** `remote_providers` / `remote_models` entities, DAOs, `RemoteProviderRepository`, migration. |
 | `:data:sources` | **+** `RemoteModelsClient` (OkHttp + kotlinx.serialization, like [ModelScopeSource](../data/sources/src/main/kotlin/com/droidllm/data/sources/ModelScopeSource.kt)), reusing the shared `OkHttpClient`. |
 | `:engine:remote` | **new** — `RemoteEngine : InferenceEngine` streaming OpenAI SSE → `GenerateEvent`; depends on `:engine:api`, `:core:model`, OkHttp. |
 | `:feature:chat` | **+** `ChatBackend` / `LocalChatBackend` / `RemoteChatBackend`; `ChatViewModel` depends on the backend seam and a merged `ChatTarget` list. |
-| `:feature:library` | **+** a dedicated **Providers** destination (its own route/screen — not a section inside [SettingsScreen.kt](../feature/library/src/main/kotlin/com/droidllm/feature/library/SettingsScreen.kt)): list/add/edit/remove providers, test connection, refresh models. |
+| `:feature:library` | **+** a dedicated **Providers** destination (its own route/screen — not a section inside [SettingsScreen.kt](../feature/library/src/main/kotlin/com/droidllm/feature/library/SettingsScreen.kt)): list/add/edit/remove providers, the Add flow's **preset quick-pick + Custom** (R12), test connection, refresh models. |
 | `:app` | Wire the new repository, client, and engines in `AppContainer`; add the `PROVIDERS` nav destination (reached from Settings) in [MainActivity.kt](../app/src/main/kotlin/com/droidllm/app/MainActivity.kt); pass them to `rememberChatViewModel`. |
 
 `INTERNET` is already required (HF/ModelScope downloads); a **network security config** is the only
@@ -237,9 +262,11 @@ manifest addition (§8).
 
 ## 6. UX flows
 
-1. **Add a provider** (Providers destination → Add): name, base URL, key, "Test connection". Test does a
-   `GET {baseUrl}/models`; success lists models, failure shows the §3.2 copy. (LiteLLM: paste the proxy
-   URL + a virtual key; Ollama/LM Studio: their `/v1` URL, key optional.)
+1. **Add a provider** (Providers destination → Add): a **preset quick-pick** (R12) lists the known
+   services — tapping one prefills the name and base URL — alongside a **Custom** entry. Then paste the
+   key and tap "Test connection", which does a `GET {baseUrl}/models`; success lists models, failure
+   shows the §3.2 copy. (A self-hosted LiteLLM/vLLM/Ollama box is just a **Custom** provider with its
+   `/v1` URL.)
 2. **Pick a model**: the chat picker merges local models and remote models into one list, each row
    carrying a **source badge** (device / cloud), matching the existing "Recommended for your device"
    badge convention. Selecting a remote target calls `RemoteChatBackend.open` (no progress bar, no
@@ -309,6 +336,7 @@ the target is remote; the local fractions are untouched.
 | R9 | Remote context default **64K**; document budget **75%** | Cloud windows are large and cost no local memory; a single generous budget replaces the local 65/50 fractions (§6.1) |
 | R10 | A **dedicated Providers destination**, not a Settings section | Cleaner, leaner than growing the Settings screen (§5, §6) |
 | R11 | Remote and local turns share **one conversation history** | The `conversation.modelId` FK becomes a target key so a chat can hold both kinds of turn (§4, §6) |
+| R12 | A **built-in preset catalog** of the well-known cloud/aggregator providers, offered as a quick-pick in the Add flow (with a Custom entry; **no** localhost presets) | The user only pastes a key; presets are static and unseeded, so the list stays clean; self-hosted servers are added as "Custom" (§4.1, §6) |
 
 ---
 
@@ -317,7 +345,7 @@ the target is remote; the local fractions are untouched.
 | Phase | Item | Device spike? | Verify |
 |---|---|---|---|
 | R0 | **Spike**: `RemoteEngine` streaming SSE → `GenerateEvent`, exercised against a LiteLLM proxy **and** Ollama | yes | Tokens stream; cancel stops the call; usage→`Stats`; a `<think>`-emitting model renders its reasoning collapsibly; one image round-trips on a vision model |
-| R1 | Domain types + Room tables + `RemoteModelsClient` + **dedicated Providers destination** + **key migration (Keystore)** | no | Add Ollama + a LiteLLM gateway; `/models` lists; keys land in encrypted storage and survive restart |
+| R1 | Domain types + Room tables + `RemoteModelsClient` + **dedicated Providers destination** (+ **preset catalog**, R12) + **key migration (Keystore)** | no | Pick a preset (e.g. OpenAI), paste a key; `/models` lists; keys land in encrypted storage and survive restart |
 | R2 | `ChatBackend` seam; merged picker; badges; error taxonomy; stats; reasoning; **images (data: URL)**; **shared conversation history** | no | A remote chat matches a local chat's streaming/stop/edit/retry/read-aloud behaviour; an image round-trips on a vision model and returns the friendly image error on a text-only one; a chat holds both a local and a remote turn |
 | R3 | Remote context default **64K** + **75% document budget** in the composer/inspector | no | A large document fits a remote context that a local model would refuse; local fractions unchanged |
 | R4 (optional) | Native dialects (Anthropic/Gemini) or richer LiteLLM features (spend, fallbacks surfaced) | no | Only if a gateway does not already cover the need |
@@ -342,3 +370,5 @@ All questions from the first review are settled and folded into the decisions lo
 - **Placement** → a **dedicated Providers destination**, not a Settings section (R10).
 - **History** → remote and local turns share the **same conversation history**; the conversation's
   model reference becomes a target key (R11).
+- **Presets** → a **built-in quick-pick catalog** of the well-known cloud/aggregator providers, so the
+  user only pastes a key. Static and unseeded, with a Custom entry; **no** localhost presets (R12).
