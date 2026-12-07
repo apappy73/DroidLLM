@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.ModelState
+import com.droidllm.core.model.formatBytes
 
 @Composable
 fun StorageManagerRoute(
@@ -88,8 +90,9 @@ fun StorageManagerScreen(
     var modelToRemove by remember { mutableStateOf<LocalModel?>(null) }
     // The model and copy-vs-move choice waiting on the folder picker; `null` when no picker is open.
     var pendingExport by remember { mutableStateOf<Pair<LocalModel, Boolean>?>(null) }
-    var showClearCacheConfirm by remember { mutableStateOf(false) }
-    var showVacuumConfirm by remember { mutableStateOf(false) }
+    // Confirmation visibility survives a rotation rather than silently dropping the prompt.
+    var showClearCacheConfirm by rememberSaveable { mutableStateOf(false) }
+    var showVacuumConfirm by rememberSaveable { mutableStateOf(false) }
     val exportFolderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { destination ->

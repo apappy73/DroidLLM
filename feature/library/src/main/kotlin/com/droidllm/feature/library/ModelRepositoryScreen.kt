@@ -66,6 +66,7 @@ import com.droidllm.core.model.ModelSuggestion
 import com.droidllm.core.model.ProjectorPairing
 import com.droidllm.core.model.SourceType
 import com.droidllm.core.model.StarterModel
+import com.droidllm.core.model.formatBytes
 import com.droidllm.data.sources.RemoteFile
 import com.droidllm.data.sources.RemoteModel
 import com.droidllm.data.sources.ModelSource
@@ -1269,18 +1270,6 @@ private data class ProjectorChoice(val model: RemoteFile, val projectors: List<R
 
 private fun sourceName(type: SourceType): String =
     if (type == SourceType.HUGGING_FACE) "Hugging Face" else "ModelScope"
-
-internal fun formatBytes(bytes: Long): String {
-    if (bytes < 1024L) return "$bytes B"
-    val units = arrayOf("KB", "MB", "GB", "TB")
-    var value = bytes.toDouble()
-    var unit = -1
-    do {
-        value /= 1024.0
-        unit++
-    } while (value >= 1024.0 && unit < units.lastIndex)
-    return String.format(Locale.US, "%.1f %s", value, units[unit])
-}
 
 private fun formatTokenCount(count: Int): String =
     if (count >= 1000) "${count / 1000}k" else count.toString()

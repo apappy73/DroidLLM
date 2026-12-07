@@ -1,6 +1,7 @@
 package com.droidllm.feature.chat
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -61,6 +62,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,11 +70,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -238,12 +238,12 @@ fun ChatScreen(
     onTryAnyway: () -> Unit,
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
-    var showSampling by remember { mutableStateOf(false) }
-    var showResponseStyle by remember { mutableStateOf(false) }
-    var showInstructions by remember { mutableStateOf(false) }
-    var showImageSettings by remember { mutableStateOf(false) }
+    // Dialog visibility survives a rotation so an open settings sheet is not lost.
+    var showSampling by rememberSaveable { mutableStateOf(false) }
+    var showResponseStyle by rememberSaveable { mutableStateOf(false) }
+    var showInstructions by rememberSaveable { mutableStateOf(false) }
+    var showImageSettings by rememberSaveable { mutableStateOf(false) }
 
     // The composer's image sources: gallery, camera, and whatever image is on the clipboard.
     val pickImages = rememberLauncherForActivityResult(
@@ -392,7 +392,7 @@ fun ChatScreen(
                     speakingMessageId = state.speakingMessageId,
                     onRetry = onRetry,
                     onEdit = onEditMessage,
-                    onCopy = { clipboard.setText(AnnotatedString(it)) },
+                    onCopy = { copyToClipboard(context, it) },
                     onSpeak = onSpeakMessage,
                     onStopSpeak = onStopSpeaking,
                     modifier = Modifier
@@ -871,7 +871,8 @@ private fun DrawerAction(label: String, detail: String?, onClick: () -> Unit) {
 
 @Composable
 private fun RenameDialog(initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
-    var title by remember { mutableStateOf(initial) }
+    // The typed name survives a rotation instead of resetting to [initial].
+    var title by rememberSaveable { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rename chat") },
@@ -1559,6 +1560,12 @@ private fun clipboardImageUri(context: Context): Uri? {
     val clip = clipboard.primaryClip ?: return null
     if (clip.itemCount == 0) return null
     return clip.getItemAt(0).uri
+}
+
+/** Puts [text] on the system clipboard; reads it back in [clipboardImageUri] via the same service. */
+private fun copyToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("message", text))
 }
 
 /** Pickable document types: PDFs only when the OCR model is loaded and can scan them to text. */

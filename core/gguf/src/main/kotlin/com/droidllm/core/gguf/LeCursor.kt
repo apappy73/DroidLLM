@@ -127,11 +127,10 @@ internal class LeCursor(
             throw GgufParseException(Reason.TRUNCATED, "unexpected end of file", start)
         }
         val want = minOf(window.size.toLong(), available).toInt()
-        val bytes = source.read(start, want)
-        System.arraycopy(bytes, 0, window, 0, bytes.size)
+        source.readInto(window, start, want)
         windowIndex = 0
-        windowLength = bytes.size
-        fetched = start + bytes.size
+        windowLength = want
+        fetched = start + want
     }
 
     private companion object {

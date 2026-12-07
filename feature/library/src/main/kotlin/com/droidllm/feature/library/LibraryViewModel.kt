@@ -20,6 +20,7 @@ import com.droidllm.core.model.ModelState
 import com.droidllm.core.model.ModelSuggestion
 import com.droidllm.core.model.SourceType
 import com.droidllm.core.model.StarterModel
+import com.droidllm.core.model.formatBytes
 import com.droidllm.core.model.meaningfulModelName
 import com.droidllm.data.sources.DownloadRequest
 import com.droidllm.data.sources.DownloadService

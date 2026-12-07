@@ -23,19 +23,17 @@ class ContentUriSource(private val descriptor: ParcelFileDescriptor) : SeekableS
     override val size: Long =
         descriptor.statSize.takeIf { it >= 0 } ?: runCatching { channel.size() }.getOrDefault(0L)
 
-    override fun read(offset: Long, length: Int): ByteArray {
+    override fun readInto(target: ByteArray, offset: Long, length: Int) {
         if (offset < 0 || length < 0 || offset + length > size) {
             throw IOException("requested [$offset, ${offset + length}) of $size bytes")
         }
-        val target = ByteArray(length)
-        val buffer = ByteBuffer.wrap(target)
+        val buffer = ByteBuffer.wrap(target, 0, length)
         var position = offset
         while (buffer.hasRemaining()) {
             val read = channel.read(buffer, position)
             if (read < 0) throw IOException("unexpected end of document at $position")
             position += read
         }
-        return target
     }
 
     override fun close() = stream.close()

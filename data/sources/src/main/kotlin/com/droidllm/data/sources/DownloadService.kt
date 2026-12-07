@@ -11,7 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.IBinder
 import android.os.SystemClock
-import java.util.Locale
+import com.droidllm.core.model.formatBytes
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
@@ -217,7 +217,7 @@ class DownloadService : Service() {
         return builder.build()
     }
 
-    /** `2.4 GiB of 4.0 GiB · 8.5 MiB/s · 3m 12s left`, dropping the parts that are not known yet. */
+    /** `2.4 GB of 4.0 GB · 8.5 MB/s · 3m 12s left`, dropping the parts that are not known yet. */
     private fun progressText(progress: Long, total: Long, rate: Long?): String {
         val base = "${formatBytes(progress)} of ${formatBytes(total)}"
         if (rate == null || rate <= 0L) return base
@@ -247,17 +247,6 @@ class DownloadService : Service() {
 
     private fun notificationManager(): NotificationManager = getSystemService(NotificationManager::class.java)
 
-    private fun formatBytes(bytes: Long): String {
-        if (bytes < KIB) return "$bytes B"
-        var value = bytes.toDouble() / KIB
-        var unit = 0
-        while (value >= KIB && unit < UNITS.lastIndex) {
-            value /= KIB
-            unit++
-        }
-        return String.format(Locale.US, "%.1f %s", value, UNITS[unit])
-    }
-
     companion object {
         /**
          * The engine the service runs. The host application (which owns DI) assigns it once during
@@ -272,8 +261,6 @@ class DownloadService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val PROGRESS_SCALE = 100
         private const val NO_MODEL_ID = -1L
-        private const val KIB = 1024.0
-        private val UNITS = arrayOf("KiB", "MiB", "GiB", "TiB")
 
         internal const val ACTION_DOWNLOAD = "com.droidllm.data.sources.action.DOWNLOAD"
         internal const val ACTION_PAUSE = "com.droidllm.data.sources.action.PAUSE"

@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.droidllm.core.model.AccelerationMode
 import com.droidllm.core.model.KvCacheMode
 import com.droidllm.core.model.RuntimeSettings
+import com.droidllm.core.model.formatBytes
 import kotlin.math.roundToInt
 
 /** Slider bounds for the runtime knobs. Threads `0` means "let the engine choose". */
@@ -373,7 +374,7 @@ fun ContextInspectorScreen(state: ChatUiState, onBack: () -> Unit) {
                     StatRow("Used (prompt + reply)", used.toString())
                     StatRow("Reply tokens", state.lastGeneratedTokens.toString())
                     StatRow("Speed", state.tokensPerSec?.let { "%.1f tok/s".format(it) } ?: "—")
-                    StatRow("Memory in use", "${formatBytes(memory.usedBytes)} of ${formatBytes(memory.totalBytes)}")
+                    StatRow("Memory in use", "${formatMemory(memory.usedBytes)} of ${formatMemory(memory.totalBytes)}")
                 }
             }
 
@@ -417,12 +418,8 @@ private fun readMemorySnapshot(context: Context): MemorySnapshot {
     return MemorySnapshot(usedKb.toLong() * 1024L, device.totalMem)
 }
 
-/** Human-readable bytes, e.g. "1.4 GB" or "820 MB"; "—" when the figure is unavailable. */
-private fun formatBytes(bytes: Long): String = when {
-    bytes <= 0L -> "—"
-    bytes >= 1024L * 1024 * 1024 -> "%.1f GB".format(bytes / (1024.0 * 1024 * 1024))
-    else -> "%.0f MB".format(bytes / (1024.0 * 1024))
-}
+/** This app's memory footprint, e.g. "1.4 GB"; "—" when the reading is unavailable. */
+private fun formatMemory(bytes: Long): String = if (bytes <= 0L) "—" else formatBytes(bytes)
 
 /** One choice of the acceleration selector; [enabled] greys out a backend the device lacks. */
 @Composable

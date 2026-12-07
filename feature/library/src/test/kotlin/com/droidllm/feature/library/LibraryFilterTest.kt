@@ -4,6 +4,7 @@ import com.droidllm.core.model.LocalModel
 import com.droidllm.core.model.ModelState
 import com.droidllm.core.model.RepoId
 import com.droidllm.core.model.SourceType
+import com.droidllm.core.model.formatBytes
 import com.droidllm.data.sources.RemoteModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

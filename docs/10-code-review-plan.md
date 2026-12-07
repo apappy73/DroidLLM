@@ -1,6 +1,6 @@
 # 10 — Code Review Remediation Plan
 
-**Status:** Waves 0–3 done; Waves 4–5 pending · **Related:** [08-improvement-plan.md](./08-improvement-plan.md)
+**Status:** Waves 0–3 & 5 done; Wave 4 standby · **Related:** [08-improvement-plan.md](./08-improvement-plan.md)
 (prior sequencing), [00-architecture.md](./00-architecture.md) (layers) ·
 **Part of:** [PRJ-DEFINITION.md](./PRJ-DEFINITION.md)
 
@@ -136,7 +136,7 @@ Independent of all other waves; gates publication only.
 
 ---
 
-## 7. Wave 5 — Cleanup / dead code
+## 7. Wave 5 — Cleanup / dead code ✅ done
 
 Lowest relevance, zero dependents → do last.
 
@@ -144,13 +144,35 @@ Lowest relevance, zero dependents → do last.
   [GgufParser.kt L163-186](../core/gguf/src/main/kotlin/com/droidllm/core/gguf/GgufParser.kt#L163-L186)
 - `LeCursor.refill` extra 64 KB copy;
   [GgufParser.kt L130-131](../core/gguf/src/main/kotlin/com/droidllm/core/gguf/GgufParser.kt#L130-L131)
-- Duplicated `PRISM_TYPE_IDS`; unused `ConversationMessage.toEntity()`; unused
-  `StorageMaintenance.vacuum`; duplicated `formatBytes`
+- Duplicated `PRISM_TYPE_IDS`; unused `ConversationMessage.toEntity()`; duplicated
+  `formatBytes` (`StorageMaintenance.vacuum` was listed but is **not** dead — kept)
 - Deprecated `LocalClipboardManager`; `rememberSaveable` for flags; `Role.Button`
   semantics
 
 Rationale for last: purely non-functional, touches many files, and every earlier
 wave is easier to review without this noise.
+
+Implemented: removed the dead `decode` parameter and `Any?` return from
+`GgufParser.consume` (every caller passed `decode = false`); moved the shared Prism
+check to `GgmlType.prismFormats`, dropping the private `PRISM_TYPE_IDS` copies in
+`GgufInfo`/`GgufParser`; deleted the unused `ConversationMessage.toEntity()`;
+replaced the three `formatBytes` copies (library, chat runtime screen, download
+notification) with one `core:model` `formatBytes`, keeping the runtime screen's "—"
+for an unavailable reading as a thin local wrapper; gave `SeekableSource` a
+`readInto(target, …)` so `LeCursor.refill` fills its window in place instead of
+allocating a throwaway 64 KB array per refill; swapped the deprecated Compose
+`LocalClipboardManager` in `ChatScreen` for the framework `ClipboardManager`
+(already used in that file to read the clipboard); and made the dialog / rename
+field flags `rememberSaveable` so they survive a rotation.
+
+Two findings were left deliberately un-changed: (a) `StorageMaintenance.vacuum` is
+**not** dead — `StorageManagerScreen` calls it via `LibraryViewModel.vacuumDatabase`,
+so it was kept; (b) the password-reveal toggles stay plain `remember`, so a hidden
+field never re-opens revealed after a rotation. `Role.Button` was already present on
+every `clickable` in the app (nothing left to add). Verified with `:core:model:test`,
+`:core:gguf:test`, `:data:sources:testDebugUnitTest`,
+`:feature:library:testDebugUnitTest`, `:feature:chat:testDebugUnitTest` and
+`:app:compileDebugKotlin` (`--rerun-tasks`).
 
 ---
 

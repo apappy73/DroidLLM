@@ -17,11 +17,21 @@ interface SeekableSource : Closeable {
     val size: Long
 
     /**
-     * Reads exactly [length] bytes starting at [offset].
+     * Reads exactly [length] bytes starting at [offset] into the first [length] bytes of [target].
+     *
+     * Filling a caller-owned buffer is what lets [LeCursor] refill its window without a throwaway
+     * copy; a caller that wants its own array can use the [read] convenience instead.
      *
      * @throws IOException when fewer than [length] bytes are available, or the range is invalid.
      */
-    fun read(offset: Long, length: Int): ByteArray
+    fun readInto(target: ByteArray, offset: Long, length: Int)
+
+    /** A freshly allocated copy of [length] bytes at [offset]; a convenience over [readInto]. */
+    fun read(offset: Long, length: Int): ByteArray {
+        val target = ByteArray(length)
+        readInto(target, offset, length)
+        return target
+    }
 }
 
 /** In-memory source. Used by unit tests. */
@@ -29,11 +39,11 @@ class ByteArraySource(private val bytes: ByteArray) : SeekableSource {
 
     override val size: Long get() = bytes.size.toLong()
 
-    override fun read(offset: Long, length: Int): ByteArray {
+    override fun readInto(target: ByteArray, offset: Long, length: Int) {
         if (offset < 0 || length < 0 || offset + length > bytes.size) {
             throw IOException("requested [$offset, ${offset + length}) of ${bytes.size} bytes")
         }
-        return bytes.copyOfRange(offset.toInt(), (offset + length).toInt())
+        bytes.copyInto(target, 0, offset.toInt(), (offset + length).toInt())
     }
 
     override fun close() = Unit
@@ -46,14 +56,12 @@ class FileSource(file: File) : SeekableSource {
 
     override val size: Long get() = handle.length()
 
-    override fun read(offset: Long, length: Int): ByteArray {
+    override fun readInto(target: ByteArray, offset: Long, length: Int) {
         if (offset < 0 || length < 0 || offset + length > size) {
             throw IOException("requested [$offset, ${offset + length}) of $size bytes")
         }
-        val target = ByteArray(length)
         handle.seek(offset)
-        handle.readFully(target)
-        return target
+        handle.readFully(target, 0, length)
     }
 
     override fun close() = handle.close()
