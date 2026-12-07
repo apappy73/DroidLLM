@@ -31,6 +31,15 @@ object ProjectorSupport {
         // (`engine/impl/llamacpp-patches/unlimited-ocr2.patch`); its mmproj reports
         // `clip.projector_type = deepseekocr` (value captured from the real file).
         "deepseekocr" to setOf("unlimited-ocr2"),
+        // MiniCPM-V's legacy resampler projector (`clip.minicpmv_version` picks the slice). Its text
+        // tower is a MiniCPM LM (`minicpm` for the 2.x releases, `minicpm3` for V-4.0) or `llama` for
+        // the Llama3-V 2.5 release (values from `tools/mtmd/legacy-models/`).
+        "resampler" to setOf("minicpm", "minicpm3", "llama"),
+        // MiniCPM-V 4.6 / 4.7 / MiniCPM-OCR-1.0 are native to the pinned fork. 4.6 and the OCR model
+        // share a Qwen3.5 text tower and 4.7 may ship its MoE variant (values from `conversion/minicpm.py`).
+        "minicpmv4_6" to setOf("qwen35"),
+        "minicpmv4_7" to setOf("qwen35", "qwen35moe"),
+        "minicpm_ocr_1_0" to setOf("qwen35"),
     )
 
     /** The projector families this build can load. */

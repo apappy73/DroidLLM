@@ -31,6 +31,15 @@ Defines how the single native runtime is produced, pinned, and validated. The en
 > new `pq2_0m` 2-bit KV-cache type; the new `pq1_0` weight type. `prism-b12232-f702476` (Nov 26) is
 > **CUDA-defaults only** — no Android delta, so it is not the pin. Re-measure the §11.6 figures at the new pin.
 
+**Port patches (`engine/impl/llamacpp-patches/`).** Architectures that are supported upstream but landed
+*after* the pinned commit are carried as patches applied to the fetched tree by `:engine:impl`'s
+`fetchLlamaCpp` task (the apply order below is the one verified to apply cleanly): `lfm3.patch` (LFM3
+text arch + `lfm3vl` projector, upstream PR #31252), `unlimited-ocr2.patch` (`unlimited-ocr2` text arch
++ `deepseekocr` projector), and `minicpm5-moe.patch` (`minicpm5_moe` text arch, upstream PR #32644). The
+graph-building code in each patch is adapted to the fork's `llm_graph_context` signatures (the NVFP4
+`*_s` weight-scale arguments). The `minicpm` and `minicpm3` text archs are already in the pinned fork, so
+they need no patch.
+
 ## 2. Library set
 
 Build the fork's libraries and `libmtmd`, targeting Android:

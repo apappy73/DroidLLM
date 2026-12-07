@@ -1,6 +1,7 @@
 # 10 — Code Review Remediation Plan
 
-**Status:** Waves 0–3 & 5 done; Wave 4 standby · **Related:** [08-improvement-plan.md](./08-improvement-plan.md)
+**Status:** ✅ Closed — Waves 0–3 & 5 done; Wave 4 deferred (standalone, do anytime) ·
+**Related:** [08-improvement-plan.md](./08-improvement-plan.md)
 (prior sequencing), [00-architecture.md](./00-architecture.md) (layers) ·
 **Part of:** [PRJ-DEFINITION.md](./PRJ-DEFINITION.md)
 
@@ -25,14 +26,14 @@ review, defer pure cleanup until behavior is stable.
 
 ## 1. Wave overview
 
-| Wave | Theme | Items | Type | Parallel? | Blocks |
-|---|---|---|---|---|---|
-| 0 | Safety net (tests + baseline) | — | test | no | Waves 1–5 |
-| 1 | Blocker + native correctness | #1–#5 | native (C++) | ∥ Wave 2 | — |
-| 2 | Data integrity | #6–#9 | store / GGUF | ∥ Wave 1 | — |
-| 3 | UI performance | #10–#15 | Compose | ordered | — |
-| 4 | Release hardening | #16 | build/config | ∥ any | publish |
-| 5 | Cleanup / dead code | — | mixed | after 1–3 | — |
+| Wave | Theme | Items | Type | Parallel? | Blocks | Status |
+|---|---|---|---|---|---|---|
+| 0 | Safety net (tests + baseline) | — | test | no | Waves 1–5 | ✅ done |
+| 1 | Blocker + native correctness | #1–#5 | native (C++) | ∥ Wave 2 | — | ✅ done |
+| 2 | Data integrity | #6–#9 | store / GGUF | ∥ Wave 1 | — | ✅ done |
+| 3 | UI performance | #10–#15 | Compose | ordered | — | ✅ done |
+| 4 | Release hardening | #16 | build/config | ∥ any | publish | ⏸ deferred |
+| 5 | Cleanup / dead code | — | mixed | after 1–3 | — | ✅ done |
 
 Critical path: **Wave 0 → #10 → #11/#12/#13**. Waves 1 and 2 are off the
 critical path and fully parallelizable.
@@ -126,13 +127,16 @@ rather than a UI tweak. Verified with `:feature:chat:testDebugUnitTest`,
 
 ---
 
-## 6. Wave 4 — Release hardening
+## 6. Wave 4 — Release hardening (deferred — standalone)
 
 | # | Sev | Item | Location |
 |---|---|---|---|
 | 16 | 🔴 (release) | Replace the debug keystore with a real release signing config before any store upload | [app/build.gradle.kts](../app/build.gradle.kts) |
 
-Independent of all other waves; gates publication only.
+Unrelated to the other waves: it is a build-config change that gates publication
+only, touches no reviewed code, and can be picked up at any time before a store
+upload. The one-off release build used for on-device testing continues to sign
+with the debug keystore (so it upgrades debug installs in place).
 
 ---
 

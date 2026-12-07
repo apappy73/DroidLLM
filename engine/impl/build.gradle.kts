@@ -24,6 +24,11 @@ val llamaCppPatch = layout.projectDirectory.file("llamacpp-patches/lfm3.patch")
 // order below is the one verified to apply cleanly.
 val llamaCppOcr2Patch = layout.projectDirectory.file("llamacpp-patches/unlimited-ocr2.patch")
 
+// The MiniCPM5-MoE port (`minicpm5_moe` text arch) is applied last, on top of the two patches above.
+// It is ported from upstream PR #32644, which merged after the pinned commit; the graph helpers are
+// adapted to the fork's signatures (the NVFP4 `*_s` weight-scale arguments).
+val llamaCppMinicpm5Patch = layout.projectDirectory.file("llamacpp-patches/minicpm5-moe.patch")
+
 // Build ggml's CPU backend once per ARM feature level and load the best one at runtime
 // (docs/05-native-build.md §5). On by default for arm64-v8a; `-Pdroidllm.android.cpuVariants=false`
 // falls back to a single baseline (armv8-a + NEON) build.
@@ -50,6 +55,7 @@ val fetchLlamaCpp = tasks.register("fetchLlamaCpp") {
     val archive = layout.buildDirectory.file("thirdparty/download/llama.cpp-$llamaCppCommit.tar.gz")
     inputs.file(llamaCppPatch)
     inputs.file(llamaCppOcr2Patch)
+    inputs.file(llamaCppMinicpm5Patch)
     outputs.dir(destination)
 
     doLast {
@@ -105,9 +111,11 @@ val fetchLlamaCpp = tasks.register("fetchLlamaCpp") {
             project.projectDir.resolve(".cxx").deleteRecursively()
         }
 
-        // Order matters: LFM3 first, then Unlimited-OCR-2 (see the OC2 patch declaration above).
+        // Order matters: LFM3 first, then Unlimited-OCR-2, then MiniCPM5-MoE (see the patch
+        // declarations above); this is the order verified to apply cleanly.
         applyPatch(llamaCppPatch.asFile, "droidllm-lfm3.patch.stamp")
         applyPatch(llamaCppOcr2Patch.asFile, "droidllm-unlimited-ocr2.patch.stamp")
+        applyPatch(llamaCppMinicpm5Patch.asFile, "droidllm-minicpm5-moe.patch.stamp")
     }
 }
 

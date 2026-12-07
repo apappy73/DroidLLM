@@ -72,6 +72,10 @@ The gate is a single table lookup; widening v1 later = adding rows (no engine ch
 | `gemma3` | `gemma3` | ✅ (planned; fixture `[stub]`) |
 | `lfm3vl` | `lfm3` | ✅ **device-verified** (Liquid-Fusion-VL-2B LM + mmproj) |
 | `deepseekocr` | `unlimited-ocr2` | ✅ **device-verified end-to-end** (Unlimited-OCR-2 LM + mmproj). CLI harness: one page = 909 prompt tokens gundam / 279 base; **app path exercised** — a picked PDF is rendered per page, scanned to text by the OCR model, and saved to a text file the user picks ([06-ux-flows.md §4](./06-ux-flows.md)) |
+| `resampler` | `minicpm`, `minicpm3`, `llama` | ✅ (legacy MiniCPM-V projector; text towers are MiniCPM 2.x → `minicpm`, V-4.0 → `minicpm3`, Llama3-V 2.5 → `llama`; strings from `tools/mtmd/legacy-models/`) |
+| `minicpmv4_6` | `qwen35` | ✅ native to the pin (MiniCPM-V 4.6: Qwen3.5 text tower; `conversion/minicpm.py`) |
+| `minicpmv4_7` | `qwen35`, `qwen35moe` | ✅ native to the pin (MiniCPM-V 4.7; `qwen35moe` when the checkpoint ships the MoE text tower) |
+| `minicpm_ocr_1_0` | `qwen35` | ✅ native to the pin (MiniCPM-OCR 1.0 shares the 4.6 stack) |
 | *(any other)* | — | ❌ refused with `E_PROJECTOR_TYPE_UNSUPPORTED` |
 
 > `qwen3vl_merger` (the PrismML Bonsai release's actual `mmproj`), `lfm3vl` (Liquid-Fusion-VL-2B
