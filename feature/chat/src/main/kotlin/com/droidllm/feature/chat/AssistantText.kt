@@ -14,6 +14,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -101,7 +102,7 @@ internal fun MarkdownMessageText(
     onCopy: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val blocks = parseMarkdown(text)
+    val blocks = remember(text) { parseMarkdown(text) }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -245,7 +246,7 @@ internal fun parseMarkdown(text: String): List<MarkdownBlock> {
                 flushParagraph()
                 blocks += MarkdownBlock.ListItem(trimmed.drop(2), "•")
             }
-            trimmed.matches(Regex("""\d+\.\s+.*""")) -> {
+            trimmed.matches(orderedListPattern) -> {
                 flushParagraph()
                 val marker = trimmed.substringBefore(' ')
                 blocks += MarkdownBlock.ListItem(trimmed.substringAfter(' '), marker)
@@ -257,6 +258,9 @@ internal fun parseMarkdown(text: String): List<MarkdownBlock> {
     flushParagraph()
     return blocks
 }
+
+/** An ordered-list line ("1. item"); hoisted so the pattern is compiled once, not per line scanned. */
+private val orderedListPattern = Regex("""\d+\.\s+.*""")
 
 private val inlinePattern = Regex("""(\*\*.+?\*\*|(?<!\*)\*[^*]+\*|`[^`]+`)""")
 

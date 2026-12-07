@@ -112,7 +112,6 @@ private fun DroidLlmNav(container: AppContainer) {
         device = container::device,
         thermalMonitor = container.thermalMonitor,
     )
-    val chatState = chat.state.collectAsStateWithLifecycle().value
     val library = rememberLibraryViewModel(
         repository = container.repository,
         localFiles = container.localFiles,
@@ -148,6 +147,11 @@ private fun DroidLlmNav(container: AppContainer) {
             ContextRoute(viewModel = chat, onBack = { navController.popBackStack() })
         }
         composable(Destination.REPOSITORY) {
+            // The chat state is collected inside the destination that needs it, not at the graph
+            // root: collected at `DroidLlmNav` every streamed token would recompose the whole nav
+            // graph, including the destinations that are not on screen. Here the collect is scoped to
+            // the back-stack entry, so a backgrounded repository stops collecting entirely.
+            val chatState by chat.state.collectAsStateWithLifecycle()
             ModelRepositoryRoute(
                 viewModel = library,
                 loadedModelId = chatState.loadedLocalModelId,
@@ -162,6 +166,9 @@ private fun DroidLlmNav(container: AppContainer) {
             )
         }
         composable(Destination.STORAGE) {
+            // Same hoisting as the repository destination: only the field this screen needs, read
+            // under this entry's lifecycle.
+            val chatState by chat.state.collectAsStateWithLifecycle()
             StorageManagerRoute(
                 viewModel = library,
                 isModelLoaded = chatState.loaded,

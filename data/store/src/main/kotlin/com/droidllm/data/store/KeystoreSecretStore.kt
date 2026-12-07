@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -61,8 +63,26 @@ class KeystoreSecretStore(
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
         val body = cipher.doFinal(SecretCodec.encode(map).toByteArray(Charsets.UTF_8))
+        val blob = byteArrayOf(VERSION) + cipher.iv + body
         file.parentFile?.mkdirs()
-        file.writeBytes(byteArrayOf(VERSION) + cipher.iv + body)
+        // Write to a sibling temp file, flush it to disk, then rename it over secrets.bin. The rename
+        // is atomic on the same filesystem, so a crash or a full disk mid-write leaves the previous
+        // secrets intact instead of truncating them — a torn write would otherwise lose every stored
+        // key at once. Mirrors the downloader's `.part` → move pattern.
+        val temp = File(file.parentFile, "$FILE_NAME.tmp")
+        try {
+            FileOutputStream(temp).use { out ->
+                out.write(blob)
+                out.flush()
+                out.fd.sync()
+            }
+            if (!temp.renameTo(file)) {
+                throw IOException("Could not move the new secret blob into place.")
+            }
+        } finally {
+            // A failed write must not leave the temp file behind to confuse the next run.
+            if (temp.exists()) temp.delete()
+        }
     }
 
     private fun secretKey(): SecretKey {

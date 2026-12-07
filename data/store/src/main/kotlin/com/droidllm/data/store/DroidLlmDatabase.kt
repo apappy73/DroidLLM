@@ -26,7 +26,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RemoteProviderEntity::class,
         RemoteProviderModelEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = false,
 )
 abstract class DroidLlmDatabase : RoomDatabase() {
@@ -216,6 +216,24 @@ abstract class DroidLlmDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the indices that back the library's hot reads (`docs/03-sources-and-store.md` §7):
+         * `findByState` filters on `state`, `findProjectors` on `projectorType`, and every library
+         * query orders by `updatedAt`. Indices are pure lookups — no row is rewritten — so an upgrade
+         * only changes query plans.
+         */
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_models_state` ON `models` (`state`)")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_models_projectorType` ON `models` (`projectorType`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_models_updatedAt` ON `models` (`updatedAt`)",
+                )
+            }
+        }
+
         fun create(context: Context): DroidLlmDatabase =
             Room.databaseBuilder(context.applicationContext, DroidLlmDatabase::class.java, NAME)
                 .addMigrations(
@@ -230,6 +248,7 @@ abstract class DroidLlmDatabase : RoomDatabase() {
                     MIGRATION_9_10,
                     MIGRATION_10_11,
                     MIGRATION_11_12,
+                    MIGRATION_12_13,
                 )
                 .build()
     }

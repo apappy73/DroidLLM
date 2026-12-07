@@ -51,6 +51,13 @@ enum class GgmlType(val id: Int) {
     companion object {
         private val byId: Map<Int, GgmlType> = entries.associateBy(GgmlType::id)
 
+        /**
+         * The PrismML fork-only formats ([PQ2_0] / [PTQ1_0]); a file using either is a Prism build
+         * (`docs/01-gguf-parser.md` §8.2). Single source for the check the parser and the store both
+         * need, rather than a copy in each.
+         */
+        val prismFormats: Set<GgmlType> = setOf(PQ2_0, PTQ1_0)
+
         /** Returns the type for [id], or `null` when the id is not a verified stable type. */
         fun fromId(id: Int): GgmlType? = byId[id]
     }

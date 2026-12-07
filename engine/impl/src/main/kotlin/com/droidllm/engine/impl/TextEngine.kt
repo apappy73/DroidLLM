@@ -293,13 +293,13 @@ internal fun loadErrorFor(native: NativeEngine, handle: Long): EngineError = whe
     LOAD_OUT_OF_MEMORY -> EngineError.OutOfMemory
     LOAD_UNSUPPORTED_QUANTIZATION -> EngineError.UnsupportedQuantization
     LOAD_FAILED_MODEL -> EngineError.LoadFailedModel
-    else -> EngineError.Unknown(native.lastError())
+    else -> EngineError.Unknown(native.lastError() ?: "unknown native error")
 }
 
 /** Maps a `RESULT_*` decode failure to the engine's error vocabulary. */
 internal fun errorForResult(native: NativeEngine, result: Int): EngineError = when (result) {
     RESULT_CONTEXT_OVERFLOW -> EngineError.ContextOverflow
-    else -> EngineError.Unknown(native.lastError())
+    else -> EngineError.Unknown(native.lastError() ?: "unknown native error")
 }
 
 /** Maps a successful `RESULT_*` decode code to why generation stopped. */

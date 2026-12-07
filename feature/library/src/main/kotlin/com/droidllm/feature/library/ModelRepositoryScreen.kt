@@ -48,6 +48,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -183,25 +185,35 @@ fun ModelRepositoryScreen(
 ) {
     var sourceMenu by remember { mutableStateOf(false) }
     var modelToRemove by remember { mutableStateOf<LocalModel?>(null) }
-    val installed = state.models
-        .filter { matchesLocalModel(it, state.query, state.filter) }
+    // These scans run over the whole library and the current remote page. Keyed `remember` keeps them
+    // off the recomposition path — otherwise every unrelated state change (a keystroke, a download
+    // tick) re-filters every model.
+    val installed = remember(state.models, state.query, state.filter) {
+        state.models.filter { matchesLocalModel(it, state.query, state.filter) }
+    }
     // A repo that already has an installed model stays listed: it usually holds more quantisations,
     // or the projector for an LM already downloaded (`docs/06-ux-flows.md` §4). The row is tagged
     // INSTALLED so it still reads as "yours".
-    val installedRepoIds = state.models.mapNotNullTo(mutableSetOf()) { it.repoId?.toString() }
-    val available = if (state.filter == RepositoryFilter.INSTALLED) {
-        emptyList()
-    } else {
-        state.remoteModels.filter { matchesRemoteModel(it, state.filter) }
+    val installedRepoIds = remember(state.models) {
+        state.models.mapNotNullTo(mutableSetOf()) { it.repoId?.toString() }
+    }
+    val available = remember(state.remoteModels, state.filter) {
+        if (state.filter == RepositoryFilter.INSTALLED) {
+            emptyList()
+        } else {
+            state.remoteModels.filter { matchesRemoteModel(it, state.filter) }
+        }
     }
     val selectedRemote = state.selectedRemoteModel
     // Files already fetched from this repo, by base name. The dialog marks them so reopening an
     // installed repo to grab a projector can't quietly re-pull a multi-GB quant; a failed download
     // is left out so its retry still works.
-    val installedFileNames = state.models
-        .filter { it.repoId == selectedRemote?.repoId && it.state != ModelState.ERROR }
-        .flatMap { it.files }
-        .mapTo(mutableSetOf()) { it.fileName.substringAfterLast('/') }
+    val installedFileNames = remember(state.models, selectedRemote?.repoId) {
+        state.models
+            .filter { it.repoId == selectedRemote?.repoId && it.state != ModelState.ERROR }
+            .flatMap { it.files }
+            .mapTo(mutableSetOf()) { it.fileName.substringAfterLast('/') }
+    }
 
     Column(
         modifier = Modifier
@@ -375,7 +387,12 @@ private fun RepositoryTopBar(
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onBack, modifier = Modifier.widthIn(min = 48.dp)) {
+        TextButton(
+            onClick = onBack,
+            modifier = Modifier
+                .widthIn(min = 48.dp)
+                .semantics { contentDescription = "Back" },
+        ) {
             Text("‹", color = PrimaryText, fontSize = 27.sp, lineHeight = 28.sp)
         }
         Text(
@@ -389,7 +406,12 @@ private fun RepositoryTopBar(
         TextButton(onClick = onOpenStorage) {
             Text("Storage", color = MutedText, fontSize = 12.sp)
         }
-        TextButton(onClick = onImport, modifier = Modifier.widthIn(min = 42.dp)) {
+        TextButton(
+            onClick = onImport,
+            modifier = Modifier
+                .widthIn(min = 48.dp)
+                .semantics { contentDescription = "Import model file" },
+        ) {
             Text("+", color = PrimaryText, fontSize = 24.sp)
         }
     }
@@ -1215,8 +1237,7 @@ internal fun matchesRemoteModel(model: RemoteModel, filter: RepositoryFilter): B
     }
 
 private fun remoteIsVision(model: RemoteModel): Boolean =
-    (model.repoId.toString() + " " + model.tags.joinToString(" "))
-        .contains(Regex("vision|vl-|multimodal|image", RegexOption.IGNORE_CASE))
+    (model.repoId.toString() + " " + model.tags.joinToString(" ")).contains(VISION_PATTERN)
 
 private fun remoteIsCoder(model: RemoteModel): Boolean =
     (model.repoId.toString() + " " + model.tags.joinToString(" "))
@@ -1224,7 +1245,7 @@ private fun remoteIsCoder(model: RemoteModel): Boolean =
 
 private fun remoteLooksSmall(model: RemoteModel): Boolean {
     val text = (model.repoId.toString() + " " + model.tags.joinToString(" ")).lowercase(Locale.ROOT)
-    return "small" in text || Regex("""(?:^|[^0-9])(?:0\.5|1|1\.5|2|3)b(?:[^a-z]|$)""").containsMatchIn(text)
+    return "small" in text || SMALL_SIZE_PATTERN.containsMatchIn(text)
 }
 
 /**
@@ -1312,6 +1333,12 @@ private val QUANT_LABELS = setOf(
     "IQ3_XXS", "IQ3_XS", "IQ3_S", "IQ3_M", "IQ4_XS", "IQ4_NL",
     "PQ2_0", "PTQ1_0",
 )
+
+/** Name/tag markers for a vision-capable remote repo; hoisted so it compiles once, not per row. */
+private val VISION_PATTERN = Regex("vision|vl-|multimodal|image", RegexOption.IGNORE_CASE)
+
+/** A size tag like "1b"/"3b" in a repo name or tag, matched against a lowercased string. */
+private val SMALL_SIZE_PATTERN = Regex("""(?:^|[^0-9])(?:0\.5|1|1\.5|2|3)b(?:[^a-z]|$)""")
 
 private class PersistableOpenMultipleDocuments : ActivityResultContracts.OpenMultipleDocuments() {
     override fun createIntent(context: Context, input: Array<String>): Intent =

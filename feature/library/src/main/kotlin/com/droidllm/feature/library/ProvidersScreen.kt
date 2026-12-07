@@ -32,6 +32,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -387,7 +390,7 @@ private fun PresetPicker(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggle)
+                .clickable(role = Role.Button, onClick = onToggle)
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -431,7 +434,7 @@ private fun PresetPicker(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggle)
+                    .clickable(role = Role.Button, onClick = onToggle)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -530,7 +533,12 @@ private fun TopBar(title: String, onBack: () -> Unit) {
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onBack, modifier = Modifier.widthIn(min = 48.dp)) {
+        TextButton(
+            onClick = onBack,
+            modifier = Modifier
+                .widthIn(min = 48.dp)
+                .semantics { contentDescription = "Back" },
+        ) {
             Text("‹", color = PrimaryText, fontSize = 27.sp, lineHeight = 28.sp)
         }
         Text(
@@ -551,7 +559,7 @@ private fun PrimaryAction(label: String, enabled: Boolean, onClick: () -> Unit) 
             .height(40.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (enabled) AccentBlue else AccentBlue.copy(alpha = 0.35f))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {

@@ -186,8 +186,11 @@ internal interface NativeEngine {
      */
     fun supportsThinking(handle: Long, chatTemplate: String?): Boolean
 
-    /** The human-readable message for the last native failure, for logs. */
-    fun lastError(): String
+    /**
+     * The human-readable message for the last native failure, for logs, or `null` when the native
+     * side could not build it — only while reporting the out-of-memory it was already failing with.
+     */
+    fun lastError(): String?
 }
 
 /**
@@ -195,8 +198,9 @@ internal interface NativeEngine {
  * (`docs/00-architecture.md` §3).
  *
  * The method name and signature are load-bearing: `droidllm_jni.cpp` resolves `onToken` with the
- * JNI signature `([BI)Z` on the runtime class of the object passed to [NativeEngine.generate], so
- * the same sink type must be used for every call.
+ * JNI signature `([BI)Z` on the runtime class of the object passed to [NativeEngine.generate] and
+ * caches that method id on the session, so every call on a given session must pass a sink of the
+ * same type.
  */
 internal fun interface TokenSink {
     fun onToken(bytes: ByteArray, tokenId: Int): Boolean
@@ -281,5 +285,5 @@ internal object NativeBridge : NativeEngine {
 
     external override fun supportsThinking(handle: Long, chatTemplate: String?): Boolean
 
-    external override fun lastError(): String
+    external override fun lastError(): String?
 }

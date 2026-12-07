@@ -1,6 +1,7 @@
 package com.droidllm.data.store
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
@@ -9,7 +10,12 @@ import androidx.room.PrimaryKey
  * Enum-typed columns ([sourceType], [state]) are stored by name; timestamps are epoch milliseconds.
  * The domain shape is [com.droidllm.core.model.LocalModel]; see [toDomain].
  */
-@Entity(tableName = "models")
+@Entity(
+    tableName = "models",
+    // Back the library's hot reads: `findByState` filters on `state`, `findProjectors` on
+    // `projectorType`, and every library query orders by `updatedAt`.
+    indices = [Index("state"), Index("projectorType"), Index("updatedAt")],
+)
 data class ModelEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val displayName: String,

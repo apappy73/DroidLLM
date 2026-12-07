@@ -41,11 +41,25 @@ interface ConversationDao {
 
     // --- messages ------------------------------------------------------------------------------
 
-    /** The transcript of one chat, oldest turn first. */
-    @Query("SELECT * FROM conversation_messages WHERE conversationId = :conversationId ORDER BY id ASC")
+    /**
+     * The transcript of one chat, oldest turn first, capped at [MAX_MESSAGES_PER_CONVERSATION] of the
+     * most recent turns. The cap guards the UI against a pathologically long or corrupt row set; it
+     * sits far above any chat that fits a model's context window, so a real transcript is never
+     * trimmed. The inner query takes the newest rows and the outer restores oldest-first order.
+     */
+    @Query(
+        "SELECT * FROM (" +
+            "SELECT * FROM conversation_messages WHERE conversationId = :conversationId " +
+            "ORDER BY id DESC LIMIT $MAX_MESSAGES_PER_CONVERSATION) ORDER BY id ASC",
+    )
     fun observeMessages(conversationId: Long): Flow<List<ConversationMessageEntity>>
 
-    @Query("SELECT * FROM conversation_messages WHERE conversationId = :conversationId ORDER BY id ASC")
+    /** As [observeMessages], for a one-shot read. */
+    @Query(
+        "SELECT * FROM (" +
+            "SELECT * FROM conversation_messages WHERE conversationId = :conversationId " +
+            "ORDER BY id DESC LIMIT $MAX_MESSAGES_PER_CONVERSATION) ORDER BY id ASC",
+    )
     suspend fun findMessages(conversationId: Long): List<ConversationMessageEntity>
 
     @Insert
@@ -60,4 +74,13 @@ interface ConversationDao {
      */
     @Query("DELETE FROM conversation_messages WHERE conversationId = :conversationId AND id >= :fromId")
     suspend fun deleteMessagesFrom(conversationId: Long, fromId: Long)
+
+    companion object {
+        /**
+         * Upper bound on the messages read back for one chat. A conversation that fits a model's
+         * context window is far shorter than this, so the bound only ever protects the UI from a
+         * runaway or corrupt row set — it never trims a real transcript.
+         */
+        const val MAX_MESSAGES_PER_CONVERSATION = 4_000
+    }
 }

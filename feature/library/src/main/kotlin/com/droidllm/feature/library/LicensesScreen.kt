@@ -22,6 +22,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,7 +54,12 @@ internal fun LicensesScreen(onBack: () -> Unit) {
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onBack, modifier = Modifier.widthIn(min = 48.dp)) {
+            TextButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .widthIn(min = 48.dp)
+                    .semantics { contentDescription = "Back" },
+            ) {
                 Text("‹", color = PrimaryText, fontSize = 27.sp, lineHeight = 28.sp)
             }
             Text(

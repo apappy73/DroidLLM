@@ -89,6 +89,10 @@ void droidllm_load_acceleration_backends(bool allow_experimental) {
     int best_score = 0;
     const char * best_lib = requested_backend(best_score);
     if (best_lib == nullptr) {
+        // requested_backend can leave a negative score behind (it reports -1 for a module that will
+        // not even load); reset it before the automatic scan, or a backend that scores 0 because the
+        // device is unsupported would beat that negative number and be selected anyway.
+        best_score = 0;
         for (const AccelBackend & backend : kAccelLibs) {
             // An experimental backend is only a candidate once the user has opted in, so a default
             // session never runs on one that could take the process down.

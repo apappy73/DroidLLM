@@ -66,9 +66,6 @@ data class QuantizationInfo(
             ?.first
 
     companion object {
-        /** The fork-only type ids that mark a file as PrismML (`docs/01-gguf-parser.md` §8.7). */
-        private val PRISM_TYPE_IDS = setOf(GgmlType.PQ2_0, GgmlType.PTQ1_0)
-
         /**
          * Rebuilds [QuantizationInfo] from a stored [typeHistogram], re-deriving [types],
          * [unknownTypeIds] and [prismFormats]. Used by the local store, which persists only the raw
@@ -81,7 +78,7 @@ data class QuantizationInfo(
                 typeHistogram = histogram,
                 types = types,
                 unknownTypeIds = unknown,
-                prismFormats = types.any(PRISM_TYPE_IDS::contains),
+                prismFormats = types.any(GgmlType.prismFormats::contains),
             )
         }
     }

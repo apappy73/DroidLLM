@@ -57,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -492,7 +495,12 @@ private fun ChatHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconButton(onClick = onOpenMenu, modifier = Modifier.size(44.dp)) {
+            IconButton(
+                onClick = onOpenMenu,
+                modifier = Modifier
+                    .size(44.dp)
+                    .semantics { contentDescription = "Open chat history" },
+            ) {
                 Text("☰", style = MaterialTheme.typography.titleMedium)
             }
             ModelPicker(
@@ -935,16 +943,29 @@ private fun MessageList(
 ) {
     val listState = rememberLazyListState()
     val lastMessage = messages.lastOrNull()
+    // Whether the newest content is in view. The list scrolls itself only while it already is, so
+    // streaming keeps the growing reply visible without yanking the view back down when the user has
+    // scrolled up to read history. The `- 2` slack counts the 1dp bottom anchor plus the turn a new
+    // send appends, so appending at the bottom still reads as "at bottom".
+    val atBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+            lastVisible.index >= info.totalItemsCount - 2
+        }
+    }
     // A bottom anchor keeps the growing last bubble's newest lines visible during streaming.
     LaunchedEffect(messages.size, lastMessage?.id, lastMessage?.text?.length) {
-        if (messages.isNotEmpty()) listState.scrollToItem(messages.size)
+        if (messages.isNotEmpty() && atBottom) listState.scrollToItem(messages.size)
     }
     LazyColumn(
         modifier = modifier,
         state = listState,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        itemsIndexed(messages) { index, message ->
+        // `id` is the store row id, unique and stable for every turn, so a row keeps its identity and
+        // scroll position as the list grows instead of resetting on each new message.
+        itemsIndexed(items = messages, key = { _, message -> message.id }) { index, message ->
             MessageBubble(
                 message = message,
                 canRetry = canRetry && message.role == MessageRole.ASSISTANT,
@@ -1294,7 +1315,7 @@ private fun AttachmentRow(attachments: List<ChatAttachment>, onRemove: (Int) -> 
             Box {
                 Image(
                     bitmap = attachment.preview.asImageBitmap(),
-                    contentDescription = null,
+                    contentDescription = "Attached image preview",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(56.dp)
@@ -1304,7 +1325,8 @@ private fun AttachmentRow(attachments: List<ChatAttachment>, onRemove: (Int) -> 
                     onClick = { onRemove(index) },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(20.dp),
+                        .size(20.dp)
+                        .semantics { contentDescription = "Remove attached image" },
                 ) {
                     Text("×", fontWeight = FontWeight.Bold)
                 }
@@ -1368,7 +1390,9 @@ private fun Composer(
                     IconButton(
                         onClick = { attachMenu = true },
                         enabled = state.loaded && !state.scanning,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier
+                            .size(42.dp)
+                            .semantics { contentDescription = "Add attachment" },
                     ) {
                         Text("▧", style = MaterialTheme.typography.titleLarge)
                     }

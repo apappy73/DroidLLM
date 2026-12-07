@@ -1,5 +1,6 @@
 package com.droidllm.data.store
 
+import androidx.room.withTransaction
 import com.droidllm.core.model.Conversation
 import com.droidllm.core.model.ConversationMessage
 import com.droidllm.core.model.MessageRole
@@ -56,18 +57,19 @@ class ChatHistoryRepository(
      * Appends one turn and bumps the chat's `updatedAt`, so a chat being written to stays at the top
      * of the drawer.
      */
-    suspend fun appendMessage(conversationId: Long, role: MessageRole, text: String): Long {
-        val id = dao.insertMessage(
-            ConversationMessageEntity(
-                conversationId = conversationId,
-                role = role.name,
-                text = text,
-                createdAt = clock().toEpochMilli(),
-            ),
-        )
-        dao.touch(conversationId, clock().toEpochMilli())
-        return id
-    }
+    suspend fun appendMessage(conversationId: Long, role: MessageRole, text: String): Long =
+        db.withTransaction {
+            val id = dao.insertMessage(
+                ConversationMessageEntity(
+                    conversationId = conversationId,
+                    role = role.name,
+                    text = text,
+                    createdAt = clock().toEpochMilli(),
+                ),
+            )
+            dao.touch(conversationId, clock().toEpochMilli())
+            id
+        }
 
     /** Rewrites a stored turn's text, used once a streamed reply has finished. */
     suspend fun updateMessage(id: Long, text: String) = dao.updateMessageText(id, text)
@@ -87,7 +89,9 @@ class ChatHistoryRepository(
      * regenerated (`docs/06-ux-flows.md` §4).
      */
     suspend fun deleteMessagesFrom(conversationId: Long, fromId: Long) {
-        dao.deleteMessagesFrom(conversationId, fromId)
-        dao.touch(conversationId, clock().toEpochMilli())
+        db.withTransaction {
+            dao.deleteMessagesFrom(conversationId, fromId)
+            dao.touch(conversationId, clock().toEpochMilli())
+        }
     }
 }

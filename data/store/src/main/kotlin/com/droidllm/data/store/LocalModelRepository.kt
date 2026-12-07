@@ -113,7 +113,7 @@ class LocalModelRepository(
      *
      * @return the language model ids that were paired, one per attached projector.
      */
-    suspend fun attachUnpairedProjectors(): List<Long> {
+    suspend fun attachUnpairedProjectors(): List<Long> = db.withTransaction {
         val models = modelDao.findAll().map { it.toDomain() }
         val languageModels = models.filter { it.projectorType == null && it.state == ModelState.READY }
         val unpaired = models.filter { model ->
@@ -128,7 +128,7 @@ class LocalModelRepository(
             attachProjector(languageModelId = match.id, projectorId = projector.id)
             attached += match.id
         }
-        return attached
+        attached
     }
 
     /**

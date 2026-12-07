@@ -27,11 +27,3 @@ fun ConversationMessageEntity.toDomain(): ConversationMessage = ConversationMess
     text = text,
     createdAt = Instant.ofEpochMilli(createdAt),
 )
-
-fun ConversationMessage.toEntity(): ConversationMessageEntity = ConversationMessageEntity(
-    id = id,
-    conversationId = conversationId,
-    role = role.name,
-    text = text,
-    createdAt = (createdAt ?: Instant.EPOCH).toEpochMilli(),
-)

@@ -31,6 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,7 +69,12 @@ internal fun AboutScreen(info: AboutInfo, onBack: () -> Unit, onOpenLicenses: ()
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onBack, modifier = Modifier.widthIn(min = 48.dp)) {
+            TextButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .widthIn(min = 48.dp)
+                    .semantics { contentDescription = "Back" },
+            ) {
                 Text("‹", color = PrimaryText, fontSize = 27.sp, lineHeight = 28.sp)
             }
             Text(
@@ -124,7 +132,7 @@ internal fun AboutScreen(info: AboutInfo, onBack: () -> Unit, onOpenLicenses: ()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onOpenLicenses)
+                        .clickable(role = Role.Button, onClick = onOpenLicenses)
                         .padding(vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

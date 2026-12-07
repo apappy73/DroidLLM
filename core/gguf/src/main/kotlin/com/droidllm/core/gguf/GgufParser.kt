@@ -77,7 +77,7 @@ class GgufParser : GgufReader {
                 typeHistogram = histogram,
                 types = types,
                 unknownTypeIds = histogram.keys.filter { GgmlType.fromId(it) == null }.toSet(),
-                prismFormats = types.any(PRISM_TYPE_IDS::contains),
+                prismFormats = types.any(GgmlType.prismFormats::contains),
             ),
             split = metadata.split,
             projector = metadata.projector,
@@ -122,7 +122,7 @@ class GgufParser : GgufReader {
             else -> if (key.endsWith(CONTEXT_LENGTH_SUFFIX)) {
                 readIntOrSkip(cursor, limits, type)?.let { metadata.contextLengths[key] = it }
             } else {
-                consume(cursor, limits, type, decode = false, depth = 0)
+                consume(cursor, limits, type, depth = 0)
             }
         }
     }
@@ -157,33 +157,27 @@ class GgufParser : GgufReader {
     }
 
     /**
-     * Consumes one value. Arrays are walked, never materialised: nothing the parser reports is an
-     * array today, and most metadata arrays are large token vocabularies.
+     * Consumes one value, walking arrays but never materialising them: nothing the parser reports is
+     * an array today, and most metadata arrays are large token vocabularies. The value itself is
+     * dropped — only the cursor advancing matters, because the next entry starts where this one ends.
      */
-    private fun consume(cursor: LeCursor, limits: ParseLimits, type: ValueType, decode: Boolean, depth: Int): Any? =
+    private fun consume(cursor: LeCursor, limits: ParseLimits, type: ValueType, depth: Int) {
         when (type) {
-            ValueType.U8 -> cursor.readUInt8().takeIf { decode }
-            ValueType.I8 -> cursor.readInt8().takeIf { decode }
-            ValueType.U16 -> cursor.readUInt16().takeIf { decode }
-            ValueType.I16 -> cursor.readInt16().takeIf { decode }
-            ValueType.U32 -> cursor.readUInt32().takeIf { decode }
-            ValueType.I32 -> cursor.readInt32().takeIf { decode }
-            ValueType.F32 -> cursor.readFloat().takeIf { decode }
-            ValueType.BOOL -> cursor.readBoolean().takeIf { decode }
-            ValueType.U64 -> cursor.readUInt64().takeIf { decode }
-            ValueType.I64 -> cursor.readInt64().takeIf { decode }
-            ValueType.F64 -> cursor.readDouble().takeIf { decode }
-            ValueType.STRING -> if (decode) {
-                cursor.readString(limits.maxStringBytes)
-            } else {
-                cursor.skipString(limits.maxStringBytes)
-                null
-            }
-            ValueType.ARRAY -> {
-                consumeArray(cursor, limits, depth)
-                null
-            }
+            ValueType.U8 -> cursor.readUInt8()
+            ValueType.I8 -> cursor.readInt8()
+            ValueType.U16 -> cursor.readUInt16()
+            ValueType.I16 -> cursor.readInt16()
+            ValueType.U32 -> cursor.readUInt32()
+            ValueType.I32 -> cursor.readInt32()
+            ValueType.F32 -> cursor.readFloat()
+            ValueType.BOOL -> cursor.readBoolean()
+            ValueType.U64 -> cursor.readUInt64()
+            ValueType.I64 -> cursor.readInt64()
+            ValueType.F64 -> cursor.readDouble()
+            ValueType.STRING -> cursor.skipString(limits.maxStringBytes)
+            ValueType.ARRAY -> consumeArray(cursor, limits, depth)
         }
+    }
 
     private fun consumeArray(cursor: LeCursor, limits: ParseLimits, depth: Int) {
         if (depth >= MAX_ARRAY_DEPTH) {
@@ -215,14 +209,14 @@ class GgufParser : GgufReader {
 
         var index = 0L
         while (index < count) {
-            consume(cursor, limits, elementType, decode = false, depth = depth + 1)
+            consume(cursor, limits, elementType, depth = depth + 1)
             index++
         }
     }
 
     private fun readStringOrSkip(cursor: LeCursor, limits: ParseLimits, type: ValueType): String? {
         if (type != ValueType.STRING) {
-            consume(cursor, limits, type, decode = false, depth = 0)
+            consume(cursor, limits, type, depth = 0)
             return null
         }
         return cursor.readString(limits.maxStringBytes)
@@ -230,7 +224,7 @@ class GgufParser : GgufReader {
 
     private fun readUInt32OrSkip(cursor: LeCursor, limits: ParseLimits, type: ValueType): Int? {
         if (type != ValueType.U32) {
-            consume(cursor, limits, type, decode = false, depth = 0)
+            consume(cursor, limits, type, depth = 0)
             return null
         }
         return cursor.readUInt32().toInt()
@@ -238,7 +232,7 @@ class GgufParser : GgufReader {
 
     private fun readUInt16OrSkip(cursor: LeCursor, limits: ParseLimits, type: ValueType): Int? {
         if (type != ValueType.U16) {
-            consume(cursor, limits, type, decode = false, depth = 0)
+            consume(cursor, limits, type, depth = 0)
             return null
         }
         return cursor.readUInt16()
@@ -246,7 +240,7 @@ class GgufParser : GgufReader {
 
     private fun readInt32OrSkip(cursor: LeCursor, limits: ParseLimits, type: ValueType): Int? {
         if (type != ValueType.I32) {
-            consume(cursor, limits, type, decode = false, depth = 0)
+            consume(cursor, limits, type, depth = 0)
             return null
         }
         return cursor.readInt32()
@@ -254,7 +248,7 @@ class GgufParser : GgufReader {
 
     private fun readBoolOrSkip(cursor: LeCursor, limits: ParseLimits, type: ValueType): Boolean? {
         if (type != ValueType.BOOL) {
-            consume(cursor, limits, type, decode = false, depth = 0)
+            consume(cursor, limits, type, depth = 0)
             return null
         }
         return cursor.readBoolean()
@@ -265,12 +259,14 @@ class GgufParser : GgufReader {
      * (UINT32 in every captured fixture; UINT64/INT32/INT64 tolerated), or `null` for anything else.
      */
     private fun readIntOrSkip(cursor: LeCursor, limits: ParseLimits, type: ValueType): Int? = when (type) {
-        ValueType.U32 -> cursor.readUInt32().toInt()
-        ValueType.I32 -> cursor.readInt32()
+        // U32 comes back as a non-negative Long, so anything past Int.MAX_VALUE (a wrapped negative
+        // once truncated) is nonsense; I32 is sign-extended, so a negative value is nonsense too.
+        ValueType.U32 -> cursor.readUInt32().takeIf { it <= Int.MAX_VALUE.toLong() }?.toInt()
+        ValueType.I32 -> cursor.readInt32().takeIf { it >= 0 }
         ValueType.U64 -> cursor.readUInt64().takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
         ValueType.I64 -> cursor.readInt64().takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
         else -> {
-            consume(cursor, limits, type, decode = false, depth = 0)
+            consume(cursor, limits, type, depth = 0)
             null
         }
     }
@@ -386,8 +382,5 @@ class GgufParser : GgufReader {
         const val KEY_SPLIT_TENSORS_COUNT = "split.tensors.count"
 
         const val CONTEXT_LENGTH_SUFFIX = ".context_length"
-
-        /** Fork-only formats: their presence is what `prismFormats` reports (`docs/01-gguf-parser.md` §8.2). */
-        val PRISM_TYPE_IDS = setOf(GgmlType.PQ2_0, GgmlType.PTQ1_0)
     }
 }

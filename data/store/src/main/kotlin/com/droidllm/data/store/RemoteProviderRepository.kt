@@ -1,5 +1,6 @@
 package com.droidllm.data.store
 
+import androidx.room.withTransaction
 import com.droidllm.core.model.RemoteProvider
 import com.droidllm.core.model.RemoteProviderKind
 import com.droidllm.core.model.RemoteProviderModel
@@ -100,20 +101,24 @@ class RemoteProviderRepository(
     /** Replaces a provider's cached model list with [modelIds], stamping each with the current time. */
     suspend fun replaceModels(providerId: Long, modelIds: List<String>): Unit =
         withContext(Dispatchers.IO) {
-            val now = Instant.now().toEpochMilli()
-            models.deleteFor(providerId)
-            models.upsertAll(
-                modelIds.distinct().map { id ->
-                    RemoteProviderModelEntity(
-                        providerId = providerId,
-                        modelId = id,
-                        displayName = id,
-                        supportsThinking = false,
-                        contextLength = null,
-                        lastSeenAt = now,
-                    )
-                },
-            )
+            // Delete-then-insert must be one transaction, or a crash between the two would leave the
+            // provider with no cached models at all until the next refresh.
+            db.withTransaction {
+                val now = Instant.now().toEpochMilli()
+                models.deleteFor(providerId)
+                models.upsertAll(
+                    modelIds.distinct().map { id ->
+                        RemoteProviderModelEntity(
+                            providerId = providerId,
+                            modelId = id,
+                            displayName = id,
+                            supportsThinking = false,
+                            contextLength = null,
+                            lastSeenAt = now,
+                        )
+                    },
+                )
+            }
         }
 
     private fun RemoteProviderEntity.toDomain() = RemoteProvider(

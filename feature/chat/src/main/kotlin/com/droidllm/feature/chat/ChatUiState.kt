@@ -1,13 +1,22 @@
 package com.droidllm.feature.chat
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.Immutable
 import com.droidllm.core.model.ChatTarget
 import com.droidllm.core.model.Conversation
 import com.droidllm.core.model.MessageRole
 import com.droidllm.core.model.RuntimeSettings
 import com.droidllm.engine.api.ImageInput
 
-/** One chat turn (`docs/06-ux-flows.md` §4). */
+/**
+ * One chat turn (`docs/06-ux-flows.md` §4).
+ *
+ * `@Immutable` because every field is a read-only `val` and [attachments] is never mutated in place.
+ * Without it Compose infers the class unstable — [ChatAttachment] holds a [Bitmap], which the
+ * compiler cannot prove stable — and every row in the message list recomposes on each streamed
+ * token instead of skipping.
+ */
+@Immutable
 data class ChatMessage(
     val role: MessageRole,
     val text: String,
@@ -18,6 +27,7 @@ data class ChatMessage(
 )
 
 /** An image the user attached, kept as both a preview and the engine's decoded pixels. */
+@Immutable
 data class ChatAttachment(
     val preview: Bitmap,
     val input: ImageInput,
@@ -81,7 +91,16 @@ data class SamplerSettings(
  */
 enum class GenerationPhase { IDLE, READING, GENERATING }
 
-/** Everything the chat screen renders. */
+/**
+ * Everything the chat screen renders.
+ *
+ * `@Immutable` so the whole state object is a single skipping boundary: the chat destination and the
+ * repository/storage destinations that read one field off it are told the type is stable, so a change
+ * Compose can prove irrelevant (the class is `data`, so `equals` decides) does not recompose them. The
+ * lists it holds ([ChatTarget], [Conversation] from `core` are of unproven stability) would otherwise
+ * make this class unstable.
+ */
+@Immutable
 data class ChatUiState(
     /**
      * Selectable chat targets — the on-device library plus every remote provider's models, in one

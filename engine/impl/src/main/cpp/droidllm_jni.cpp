@@ -21,7 +21,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -181,6 +183,11 @@ struct Session {
     // this tag is put back at the head of the stream so the app can still tell the two apart
     // (docs/08-improvement-plan.md §5 D2).
     std::string               thinking_prefix;
+    // The token sink's onToken() method, resolved once on the first streamed token and released with
+    // the session. Kept per session rather than in one process-wide slot so that a second sink class
+    // (a different caller, or a test) is not sent to the first class's cached method id.
+    jmethodID                 sink_on_token = nullptr;
+    jclass                    sink_class    = nullptr;
 };
 
 bool abort_callback(void * data) {
@@ -189,41 +196,47 @@ bool abort_callback(void * data) {
 
 // ---- sink plumbing -------------------------------------------------------------------------
 
-std::mutex  g_sink_mutex;
-jclass      g_sink_class    = nullptr;
-jmethodID   g_sink_on_token = nullptr;
-
-bool ensure_sink(JNIEnv * env, jobject sink) {
-    std::lock_guard<std::mutex> lock(g_sink_mutex);
-    if (g_sink_on_token != nullptr) {
+// Resolves the sink's onToken() method once per session and keeps a global ref to its class so the
+// cached jmethodID is never invalidated by the class being collected while the session is alive.
+bool ensure_sink(JNIEnv * env, Session * session, jobject sink) {
+    if (session->sink_on_token != nullptr) {
         return true;
     }
     jclass cls = env->GetObjectClass(sink);
     if (cls == nullptr) {
+        env->ExceptionClear();
         return false;
     }
     jmethodID mid = env->GetMethodID(cls, "onToken", "([BI)Z");
     if (mid == nullptr) {
+        env->ExceptionClear();
         env->DeleteLocalRef(cls);
         return false;
     }
-    g_sink_class    = static_cast<jclass>(env->NewGlobalRef(cls));
-    g_sink_on_token = mid;
+    jclass global = static_cast<jclass>(env->NewGlobalRef(cls));
+    if (global == nullptr) {
+        // Out of memory for the ref, but the method id stays usable for the calls this session
+        // makes, so the token stream is not aborted over it.
+        env->ExceptionClear();
+    }
+    session->sink_class    = global;
+    session->sink_on_token = mid;
     env->DeleteLocalRef(cls);
     return true;
 }
 
 // Returns 1 to continue, 0 when the sink asked to stop, -1 on error.
-int call_on_token(JNIEnv * env, jobject sink, const char * data, int len, int token_id) {
-    if (!ensure_sink(env, sink)) {
+int call_on_token(JNIEnv * env, Session * session, jobject sink, const char * data, int len, int token_id) {
+    if (!ensure_sink(env, session, sink)) {
         return -1;
     }
     jbyteArray bytes = env->NewByteArray(len);
     if (bytes == nullptr) {
+        env->ExceptionClear();
         return -1;
     }
     env->SetByteArrayRegion(bytes, 0, len, reinterpret_cast<const jbyte *>(data));
-    const jboolean keep = env->CallBooleanMethod(sink, g_sink_on_token, bytes, static_cast<jint>(token_id));
+    const jboolean keep = env->CallBooleanMethod(sink, session->sink_on_token, bytes, static_cast<jint>(token_id));
     env->DeleteLocalRef(bytes);
     if (env->ExceptionCheck()) {
         env->ExceptionDescribe();
@@ -235,17 +248,90 @@ int call_on_token(JNIEnv * env, jobject sink, const char * data, int len, int to
 
 // ---- helpers -------------------------------------------------------------------------------
 
+// Appends the UTF-8 encoding of one code point (already decoded from UTF-16).
+void append_utf8(std::string & out, uint32_t cp) {
+    if (cp <= 0x7F) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FF) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0xFFFF) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+// Reads a jstring as standard UTF-8. GetStringUTFChars would return *modified* UTF-8 (CESU-8 for
+// supplementary characters such as emoji), which the tokenizer would re-encode wrongly, so the
+// string is read as UTF-16 and encoded here instead.
 std::string jstring_to_string(JNIEnv * env, jstring value) {
     if (value == nullptr) {
         return {};
     }
-    const char * chars = env->GetStringUTFChars(value, nullptr);
-    if (chars == nullptr) {
+    const jsize length = env->GetStringLength(value);
+    if (length == 0) {
         return {};
     }
-    std::string out(chars);
-    env->ReleaseStringUTFChars(value, chars);
+    const jchar * utf16 = env->GetStringChars(value, nullptr);
+    if (utf16 == nullptr) {
+        env->ExceptionClear();
+        return {};
+    }
+    std::string out;
+    out.reserve(static_cast<size_t>(length));
+    for (jsize i = 0; i < length; ++i) {
+        uint32_t cp = utf16[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < length) {
+            const uint32_t low = utf16[i + 1];
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                ++i;
+            }
+        }
+        append_utf8(out, cp);
+    }
+    env->ReleaseStringChars(value, utf16);
     return out;
+}
+
+// Builds a Java String from standard UTF-8. NewStringUTF would expect *modified* UTF-8, so the bytes
+// are decoded here and the String is built from UTF-16 — the reverse of jstring_to_string.
+jstring string_to_jstring(JNIEnv * env, const std::string & utf8) {
+    std::vector<jchar> utf16;
+    utf16.reserve(utf8.size());
+    for (size_t i = 0; i < utf8.size();) {
+        const unsigned char b0 = static_cast<unsigned char>(utf8[i]);
+        uint32_t cp;
+        size_t   extra;
+        if (b0 < 0x80)                { cp = b0;          extra = 0; }
+        else if ((b0 & 0xE0) == 0xC0) { cp = b0 & 0x1F;   extra = 1; }
+        else if ((b0 & 0xF0) == 0xE0) { cp = b0 & 0x0F;   extra = 2; }
+        else if ((b0 & 0xF8) == 0xF0) { cp = b0 & 0x07;   extra = 3; }
+        else                          { cp = 0xFFFD;      extra = 0; }
+        if (i + extra >= utf8.size()) {
+            cp    = 0xFFFD;
+            extra = 0;
+        } else {
+            for (size_t k = 1; k <= extra; ++k) {
+                cp = (cp << 6) | (static_cast<unsigned char>(utf8[i + k]) & 0x3F);
+            }
+        }
+        i += extra + 1;
+        if (cp <= 0xFFFF) {
+            utf16.push_back(static_cast<jchar>(cp));
+        } else {
+            cp -= 0x10000;
+            utf16.push_back(static_cast<jchar>(0xD800 + (cp >> 10)));
+            utf16.push_back(static_cast<jchar>(0xDC00 + (cp & 0x3FF)));
+        }
+    }
+    return env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
 }
 
 // Copies a Java String[] into a vector; a null array or null element reads as an empty string.
@@ -532,7 +618,7 @@ jint stream_tokens(JNIEnv * env, Session * session, llama_sampler * chain, jobje
             session->thinking_prefix.clear();
         }
         if (!text.empty()) {
-            const int keep = call_on_token(env, sink, text.data(), static_cast<int>(text.size()),
+            const int keep = call_on_token(env, session, sink, text.data(), static_cast<int>(text.size()),
                                            static_cast<int>(token));
             if (keep < 0) {
                 result = kResultError;
@@ -622,6 +708,27 @@ struct ChunksGuard {
     }
 };
 
+// Owns the sampler chain and the batch of one generate() call, so both are freed even when the body
+// throws (a std::bad_alloc from a std::string/vector must not leak them across the JNI boundary).
+struct SamplerGuard {
+    llama_sampler * chain = nullptr;
+    ~SamplerGuard() {
+        if (chain != nullptr) {
+            llama_sampler_free(chain);
+        }
+    }
+};
+
+struct BatchGuard {
+    llama_batch batch{};
+    bool        init = false;
+    ~BatchGuard() {
+        if (init) {
+            llama_batch_free(batch);
+        }
+    }
+};
+
 }  // namespace
 
 extern "C" {
@@ -649,10 +756,11 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM * /*vm*/, void * /*reserved*/) {
 // [kv_type_k]/[kv_type_v] are ggml_type ids for the KV cache, or 0 to keep the default (F16)
 // (docs/08-improvement-plan.md §5.3 D5). A quantized V cache requires flash attention, which
 // llama_context_default_params() leaves on AUTO, so it enables itself.
-JNIEXPORT jlong JNICALL
-Java_com_droidllm_engine_impl_NativeBridge_loadModel(
-    JNIEnv * env, jclass, jobjectArray paths, jintArray descriptors, jint context_length,
-    jint n_threads, jint n_threads_batch, jint n_gpu_layers, jint kv_type_k, jint kv_type_v) {
+// Body of loadModel(), split from its JNI entry so the entry can turn a thrown C++ exception into a
+// status code instead of letting it unwind across JNI, which aborts the process.
+jlong droidllm_load_model(JNIEnv * env, jobjectArray paths, jintArray descriptors,
+                          jint context_length, jint n_threads, jint n_threads_batch,
+                          jint n_gpu_layers, jint kv_type_k, jint kv_type_v) {
     if (paths == nullptr || env->GetArrayLength(paths) == 0) {
         set_last_error("no model files given");
         return kLoadFailed;
@@ -681,7 +789,7 @@ Java_com_droidllm_engine_impl_NativeBridge_loadModel(
 
     clear_log_tail();
 
-    auto * session = new Session();
+    std::unique_ptr<Session> session = std::make_unique<Session>();
 
     // Layers to offload to the GPU/NPU backend (docs/08-improvement-plan.md §2 A3): 0 keeps
     // everything on the CPU, a negative value means "all layers", and a positive value is that many
@@ -750,7 +858,6 @@ Java_com_droidllm_engine_impl_NativeBridge_loadModel(
             tail = log_tail();
             set_last_error("llama_model_load_from_file failed: " + tail);
         }
-        delete session;
         // A GGUF whose tensor type id is outside the range this build knows fails with a specific
         // ggml log line, and that is the one load failure the app can name as a quantization
         // problem rather than a corrupt file (docs/08-improvement-plan.md §5 D3).
@@ -778,10 +885,11 @@ Java_com_droidllm_engine_impl_NativeBridge_loadModel(
     ctx_params.n_batch  = std::min<uint32_t>(ctx_params.n_batch, static_cast<uint32_t>(n_ctx));
     ctx_params.n_ubatch = std::min<uint32_t>(ctx_params.n_ubatch, ctx_params.n_batch);
     ctx_params.n_threads       = n_threads > 0       ? n_threads       : detect_generation_threads();
-    ctx_params.n_threads_batch = n_threads_batch > 0 ? n_threads_batch
-                                                     : static_cast<int32_t>(std::thread::hardware_concurrency());
+    ctx_params.n_threads_batch = n_threads_batch > 0
+        ? n_threads_batch
+        : std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
     ctx_params.abort_callback      = abort_callback;
-    ctx_params.abort_callback_data = session;
+    ctx_params.abort_callback_data = session.get();
     // KV-cache quantization (docs/08-improvement-plan.md §5.3 D5): a positive id is the ggml_type
     // requested for the K/V cache, while 0 leaves the default (F16) untouched.
     if (kv_type_k > 0) {
@@ -797,19 +905,37 @@ Java_com_droidllm_engine_impl_NativeBridge_loadModel(
         set_last_error("llama_init_from_model failed (context " + std::to_string(n_ctx) +
                        ", threads " + std::to_string(ctx_params.n_threads) + "): " + log_tail());
         llama_model_free(model);
-        delete session;
         return kLoadFailed;
     }
 
-    LOGI("model loaded: ctx=%d threads=%d batch=%d ubatch=%d gpu_layers=%d kv_type_k=%d kv_type_v=%d",
-         n_ctx, ctx_params.n_threads, ctx_params.n_threads_batch,
+    LOGI("model loaded: ctx=%d threads=%d/%d batch=%d ubatch=%d gpu_layers=%d kv_type_k=%d kv_type_v=%d",
+         n_ctx, ctx_params.n_threads, ctx_params.n_threads_batch, static_cast<int>(ctx_params.n_batch),
          static_cast<int>(ctx_params.n_ubatch), gpu_layers,
          static_cast<int>(ctx_params.type_k), static_cast<int>(ctx_params.type_v));
-    return reinterpret_cast<jlong>(session);
+    return reinterpret_cast<jlong>(session.release());
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_droidllm_engine_impl_NativeBridge_loadModel(
+    JNIEnv * env, jclass, jobjectArray paths, jintArray descriptors, jint context_length,
+    jint n_threads, jint n_threads_batch, jint n_gpu_layers, jint kv_type_k, jint kv_type_v) {
+    try {
+        return droidllm_load_model(env, paths, descriptors, context_length, n_threads, n_threads_batch,
+                                   n_gpu_layers, kv_type_k, kv_type_v);
+    } catch (const std::bad_alloc &) {
+        set_last_error("out of memory loading the model");
+        return kLoadOutOfMemory;
+    } catch (const std::exception & error) {
+        set_last_error("loadModel failed: %s", error.what());
+        return kLoadFailed;
+    } catch (...) {
+        set_last_error("loadModel failed with an unknown error");
+        return kLoadFailed;
+    }
 }
 
 JNIEXPORT void JNICALL
-Java_com_droidllm_engine_impl_NativeBridge_freeModel(JNIEnv *, jclass, jlong handle) {
+Java_com_droidllm_engine_impl_NativeBridge_freeModel(JNIEnv * env, jclass, jlong handle) {
     auto * session = reinterpret_cast<Session *>(handle);
     if (session == nullptr) {
         return;
@@ -825,6 +951,9 @@ Java_com_droidllm_engine_impl_NativeBridge_freeModel(JNIEnv *, jclass, jlong han
     if (session->model != nullptr) {
         llama_model_free(session->model);
     }
+    if (session->sink_class != nullptr) {
+        env->DeleteGlobalRef(session->sink_class);
+    }
     delete session;
 }
 
@@ -838,9 +967,11 @@ Java_com_droidllm_engine_impl_NativeBridge_cancel(JNIEnv *, jclass, jlong handle
 
 // Runs a full prompt/response cycle over the whole conversation, streaming tokens to [sink].
 // Returns a kResult* code.
-JNIEXPORT jint JNICALL
-Java_com_droidllm_engine_impl_NativeBridge_generate(
-    JNIEnv * env, jclass, jlong handle, jstring system, jobjectArray roles, jobjectArray contents,
+// Body of generate(), split from its JNI entry so a thrown C++ exception — above all a std::bad_alloc
+// from a std::string/vector — becomes kResultError instead of unwinding across JNI, which aborts the
+// process.
+jint droidllm_generate(
+    JNIEnv * env, jlong handle, jstring system, jobjectArray roles, jobjectArray contents,
     jstring chat_template, jint enable_thinking,
     jint max_tokens, jfloat temperature, jint top_k, jfloat top_p, jfloat min_p,
     jfloat repeat_penalty, jint repeat_last_n, jfloat presence_penalty, jlong seed,
@@ -851,8 +982,12 @@ Java_com_droidllm_engine_impl_NativeBridge_generate(
         return kResultError;
     }
 
-    // Clear the cancel flag on the way out, not on the way in: a cancel() that races the start of
-    // this call must not be wiped by a reset. Every return below goes through this guard.
+    // A cancel() means "stop the run now" and is delivered while one is decoding, never before it
+    // starts, so any value still set belongs to an earlier turn: wipe it here, or a cancel that
+    // landed just after that turn ended would abort this one on its very first check. The flag is
+    // cleared again on the way out — every return below goes through this guard — so it never
+    // outlives the run.
+    session->cancel.store(false);
     struct CancelReset {
         Session * session;
         ~CancelReset() { session->cancel.store(false); }
@@ -945,10 +1080,16 @@ Java_com_droidllm_engine_impl_NativeBridge_generate(
         max_tokens, temperature, top_k, top_p, min_p,
         repeat_penalty, repeat_last_n, presence_penalty, seed,
     };
-    llama_sampler * chain = build_sampler_chain(session->vocab, cfg);
+    // The sampler chain and the batch are owned by guards, so a throw from anything below releases
+    // both rather than leaking them across the JNI boundary.
+    SamplerGuard sampler;
+    sampler.chain = build_sampler_chain(session->vocab, cfg);
 
     const int n_batch = static_cast<int>(llama_n_batch(session->ctx));
-    llama_batch batch = llama_batch_init(n_batch, /*embd=*/0, /*n_seq_max=*/1);
+    BatchGuard batch_guard;
+    batch_guard.batch = llama_batch_init(n_batch, /*embd=*/0, /*n_seq_max=*/1);
+    batch_guard.init  = true;
+    llama_batch & batch = batch_guard.batch;
 
     jint result = kResultEndOfText;
     int  n_pos  = n_start - n_discard;
@@ -982,25 +1123,46 @@ Java_com_droidllm_engine_impl_NativeBridge_generate(
     }
 
     if (result == kResultEndOfText) {
-        result = stream_tokens(env, session, chain, sink, cfg, n_ctx_left, batch, n_pos);
+        result = stream_tokens(env, session, sampler.chain, sink, cfg, n_ctx_left, batch, n_pos);
     }
 
     // Prompt-eval and decode throughput go to the log so decode speed can be read straight off
     // logcat while tuning (docs/07-phase0-spike.md).
     llama_perf_context_print(session->ctx);
 
-    llama_batch_free(batch);
-    llama_sampler_free(chain);
     return result;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_droidllm_engine_impl_NativeBridge_generate(
+    JNIEnv * env, jclass, jlong handle, jstring system, jobjectArray roles, jobjectArray contents,
+    jstring chat_template, jint enable_thinking,
+    jint max_tokens, jfloat temperature, jint top_k, jfloat top_p, jfloat min_p,
+    jfloat repeat_penalty, jint repeat_last_n, jfloat presence_penalty, jlong seed,
+    jobject sink) {
+    try {
+        return droidllm_generate(env, handle, system, roles, contents, chat_template, enable_thinking,
+                                 max_tokens, temperature, top_k, top_p, min_p, repeat_penalty,
+                                 repeat_last_n, presence_penalty, seed, sink);
+    } catch (const std::bad_alloc &) {
+        set_last_error("out of memory during generation");
+        return kResultError;
+    } catch (const std::exception & error) {
+        set_last_error("generate failed: %s", error.what());
+        return kResultError;
+    } catch (...) {
+        set_last_error("generate failed with an unknown error");
+        return kResultError;
+    }
 }
 
 // Loads the vision projector for an already-loaded model and returns a kProjector* code. Kept
 // separate from loadModel() so it can be released on its own under memory pressure
 // (docs/04-engine-api.md §1).
-JNIEXPORT jint JNICALL
-Java_com_droidllm_engine_impl_NativeBridge_loadProjector(
-    JNIEnv * env, jclass, jlong handle, jobjectArray paths, jboolean offload_to_gpu,
-    jint image_max_tokens) {
+// Body of loadProjector(), split from its JNI entry so a thrown C++ exception becomes
+// kProjectorFailed instead of unwinding across JNI.
+jint droidllm_load_projector(JNIEnv * env, jlong handle, jobjectArray paths, jboolean offload_to_gpu,
+                             jint image_max_tokens) {
     auto * session = reinterpret_cast<Session *>(handle);
     if (session == nullptr || session->model == nullptr) {
         set_last_error("no model loaded");
@@ -1057,6 +1219,24 @@ Java_com_droidllm_engine_impl_NativeBridge_loadProjector(
     return kProjectorOk;
 }
 
+JNIEXPORT jint JNICALL
+Java_com_droidllm_engine_impl_NativeBridge_loadProjector(
+    JNIEnv * env, jclass, jlong handle, jobjectArray paths, jboolean offload_to_gpu,
+    jint image_max_tokens) {
+    try {
+        return droidllm_load_projector(env, handle, paths, offload_to_gpu, image_max_tokens);
+    } catch (const std::bad_alloc &) {
+        set_last_error("out of memory loading the projector");
+        return kProjectorFailed;
+    } catch (const std::exception & error) {
+        set_last_error("loadProjector failed: %s", error.what());
+        return kProjectorFailed;
+    } catch (...) {
+        set_last_error("loadProjector failed with an unknown error");
+        return kProjectorFailed;
+    }
+}
+
 // Releases the projector behind [handle], leaving the LM loaded. A no-op when none is loaded.
 JNIEXPORT void JNICALL
 Java_com_droidllm_engine_impl_NativeBridge_unloadProjector(JNIEnv *, jclass, jlong handle) {
@@ -1070,9 +1250,10 @@ Java_com_droidllm_engine_impl_NativeBridge_unloadProjector(JNIEnv *, jclass, jlo
 // The vision counterpart of generate(): the whole conversation is rendered as in generate(), then
 // split into text and image chunks by mtmd, and the image chunks are encoded before the decode loop
 // starts. Image markers are placed in the last turn — the only one allowed to carry images.
-JNIEXPORT jint JNICALL
-Java_com_droidllm_engine_impl_NativeBridge_generateMultimodal(
-    JNIEnv * env, jclass, jlong handle, jstring system, jobjectArray roles, jobjectArray contents,
+// Body of generateMultimodal(), split from its JNI entry so a thrown C++ exception becomes
+// kResultError instead of unwinding across JNI.
+jint droidllm_generate_multimodal(
+    JNIEnv * env, jlong handle, jstring system, jobjectArray roles, jobjectArray contents,
     jstring chat_template, jint enable_thinking,
     jobjectArray images, jintArray widths, jintArray heights,
     jint max_tokens, jfloat temperature, jint top_k, jfloat top_p, jfloat min_p,
@@ -1088,6 +1269,9 @@ Java_com_droidllm_engine_impl_NativeBridge_generateMultimodal(
         return kResultError;
     }
 
+    // See droidllm_generate: wipe a flag left over from an earlier turn before starting, and clear it
+    // again on the way out so no stale flag outlives this run.
+    session->cancel.store(false);
     struct CancelReset {
         Session * session;
         ~CancelReset() { session->cancel.store(false); }
@@ -1223,11 +1407,16 @@ Java_com_droidllm_engine_impl_NativeBridge_generateMultimodal(
         return kResultError;
     }
 
-    llama_sampler * chain = build_sampler_chain(session->vocab, cfg);
-    llama_batch batch = llama_batch_init(n_batch, /*embd=*/0, /*n_seq_max=*/1);
+    // The sampler chain and the batch are owned by guards, so a throw from anything below releases
+    // both rather than leaking them across the JNI boundary.
+    SamplerGuard sampler;
+    sampler.chain = build_sampler_chain(session->vocab, cfg);
+    BatchGuard batch_guard;
+    batch_guard.batch = llama_batch_init(n_batch, /*embd=*/0, /*n_seq_max=*/1);
+    batch_guard.init  = true;
 
-    const jint result = stream_tokens(env, session, chain, sink, cfg, n_ctx_left, batch,
-                                      static_cast<int>(n_past));
+    const jint result = stream_tokens(env, session, sampler.chain, sink, cfg, n_ctx_left,
+                                      batch_guard.batch, static_cast<int>(n_past));
 
     // stream_tokens appended the generated tokens, but they sit after the image chunks and cannot
     // seed a text turn's prefix comparison — drop them so the next turn starts from a full clear.
@@ -1235,9 +1424,32 @@ Java_com_droidllm_engine_impl_NativeBridge_generateMultimodal(
 
     llama_perf_context_print(session->ctx);
 
-    llama_batch_free(batch);
-    llama_sampler_free(chain);
     return result;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_droidllm_engine_impl_NativeBridge_generateMultimodal(
+    JNIEnv * env, jclass, jlong handle, jstring system, jobjectArray roles, jobjectArray contents,
+    jstring chat_template, jint enable_thinking,
+    jobjectArray images, jintArray widths, jintArray heights,
+    jint max_tokens, jfloat temperature, jint top_k, jfloat top_p, jfloat min_p,
+    jfloat repeat_penalty, jint repeat_last_n, jfloat presence_penalty, jlong seed,
+    jobject sink) {
+    try {
+        return droidllm_generate_multimodal(env, handle, system, roles, contents, chat_template,
+                                            enable_thinking, images, widths, heights, max_tokens,
+                                            temperature, top_k, top_p, min_p, repeat_penalty,
+                                            repeat_last_n, presence_penalty, seed, sink);
+    } catch (const std::bad_alloc &) {
+        set_last_error("out of memory during multimodal generation");
+        return kResultError;
+    } catch (const std::exception & error) {
+        set_last_error("generateMultimodal failed: %s", error.what());
+        return kResultError;
+    } catch (...) {
+        set_last_error("generateMultimodal failed with an unknown error");
+        return kResultError;
+    }
 }
 
 // Prompt tokens evaluated by the most recent generate() on [handle]; 0 before the first one.
@@ -1257,10 +1469,15 @@ Java_com_droidllm_engine_impl_NativeBridge_supportsThinking(
     if (session == nullptr) {
         return JNI_FALSE;
     }
-    if (!ensure_templates(session, jstring_to_string(env, chat_template))) {
+    try {
+        if (!ensure_templates(session, jstring_to_string(env, chat_template))) {
+            return JNI_FALSE;
+        }
+        return session->supports_thinking ? JNI_TRUE : JNI_FALSE;
+    } catch (...) {
+        // Reporting "not supported" only hides the Thinking toggle; it must not abort the process.
         return JNI_FALSE;
     }
-    return session->supports_thinking ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL
@@ -1270,7 +1487,13 @@ Java_com_droidllm_engine_impl_NativeBridge_lastError(JNIEnv * env, jclass) {
         std::lock_guard<std::mutex> lock(g_error_mutex);
         message = g_last_error;
     }
-    return env->NewStringUTF(message.c_str());
+    try {
+        return string_to_jstring(env, message);
+    } catch (const std::exception &) {
+        return nullptr;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 }  // extern "C"
