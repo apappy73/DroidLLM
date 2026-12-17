@@ -9,3 +9,7 @@ local.properties
 .externalNativeBuild/
 captures/
 bin/
+
+# Internal design documents — kept locally, not published.
+docs/
+

@@ -1,4 +1,4 @@
-INFO:gguf-dump:* Loading: C:\Users\Andrea\AppData\Local\Temp\droidllm-spike\split-2part\qwen2.5-0.5b-instruct-q4_k_m-00001-of-00002.gguf
+INFO:gguf-dump:* Loading: /work/droidllm-spike/split-2part/qwen2.5-0.5b-instruct-q4_k_m-00001-of-00002.gguf
 * File is LITTLE endian, script is running on a LITTLE endian host.
 * Dumping 32 key/value pair(s)
       1: UINT32     |        1 | GGUF.version = 3
