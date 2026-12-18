@@ -8,9 +8,17 @@ plugins {
 // The native runtime is the PrismML fork of llama.cpp (docs/05-native-build.md §1). Its sources are
 // fetched as a tarball of the pinned commit into the module's build dir and wired in with CMake
 // `add_subdirectory` — no submodules, so the build is reproducible from the commit SHA alone.
-val llamaCppCommit = "41c86f7d6d0ab27c5d0529958d7ee7aa3091309f"
+// Pin: tag `prism-b12368-cefef7c` (build 12368), the newest published PrismML release. Bumping it
+// means re-running the native build; see docs/11-toolchain-upgrade.md for what changed and the
+// on-device A/B procedure.
+val llamaCppCommit = "cefef7c9d1415814ef2d00ca721ee1b8a6984d55"
 val llamaCppUrl = "https://github.com/PrismML-Eng/llama.cpp/archive/$llamaCppCommit.tar.gz"
-val llamaCppDir = layout.buildDirectory.dir("thirdparty/llama.cpp")
+
+// The extraction directory is keyed by the commit SHA. Without that key a pin bump reuses the
+// previous tree: the "already extracted" check below (`include/llama.h`) and the per-patch stamps all
+// live inside this directory, so a new pin silently kept building the *old* sources and even
+// `--rerun-tasks` compared the old engine against itself (docs/11-toolchain-upgrade.md).
+val llamaCppDir = layout.buildDirectory.dir("thirdparty/llama.cpp/$llamaCppCommit")
 
 // The LFM3/LFM3-VL port is applied to the fetched fork as a patch (docs/05-native-build.md §1). It
 // adds LiquidAI's `lfm3` text arch and the `lfm3vl` vision projector on top of the pinned commit,

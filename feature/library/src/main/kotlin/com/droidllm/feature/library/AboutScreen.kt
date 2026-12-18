@@ -268,7 +268,7 @@ internal data class LicenseEntry(val name: String, val license: String)
  * this list when a dependency is bumped.
  */
 private val Libraries = listOf(
-    LibraryEntry("llama.cpp (PrismML fork)", "41c86f7"),
+    LibraryEntry("llama.cpp (PrismML fork)", "cefef7c"),
     LibraryEntry("ggml · CPU + Vulkan", "bundled"),
     LibraryEntry("Vulkan-Headers", "1.3.275"),
     LibraryEntry("Kotlin", "2.2.0"),
